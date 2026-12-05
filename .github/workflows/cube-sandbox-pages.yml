@@ -1,11 +1,11 @@
 name: Cube sandbox Pages
 
-# Serve the vendored cube-sandbox spike (spike/5020-cube-sandbox) as this repo's GitHub Pages site.
+# Serve the vendored cube-sandbox spike (hidama-fdb/spike/5020-cube-sandbox) as this repo's GitHub Pages site.
 on:
   push:
     branches: [main]
     paths:
-      - "spike/5020-cube-sandbox/**"
+      - "hidama-fdb/spike/5020-cube-sandbox/**"
       - ".github/workflows/cube-sandbox-pages.yml"
   workflow_dispatch:
 
@@ -36,7 +36,7 @@ jobs:
             echo "::error::Set the repository variable CUBE_SANDBOX_SERVER_HOST to the server host name (gh variable set CUBE_SANDBOX_SERVER_HOST -R $GITHUB_REPOSITORY -b <host>)."
             exit 1
           fi
-          page=spike/5020-cube-sandbox/index.html
+          page=hidama-fdb/spike/5020-cube-sandbox/index.html
           sed -i "s|<meta name=\"hidama-server\" content=\"\" />|<meta name=\"hidama-server\" content=\"$SERVER_HOST\" />|" "$page"
           grep -q "name=\"hidama-server\" content=\"$SERVER_HOST\"" "$page"
       - uses: actions/configure-pages@v5
@@ -44,6 +44,6 @@ jobs:
           enablement: true
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: spike/5020-cube-sandbox
+          path: hidama-fdb/spike/5020-cube-sandbox
       - id: deployment
         uses: actions/deploy-pages@v4
