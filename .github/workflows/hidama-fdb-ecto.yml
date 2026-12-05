@@ -44,7 +44,7 @@ jobs:
 
   stub:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: hidama-fdb/adapters/stub
@@ -54,6 +54,13 @@ jobs:
         with:
           otp-version: ${{ env.OTP_VERSION }}
           elixir-version: ${{ env.ELIXIR_VERSION }}
+      # The rocksdb NIF builds RocksDB from source with cmake (about ten minutes), so keep the build.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            hidama-fdb/adapters/stub/deps
+            hidama-fdb/adapters/stub/_build
+          key: stub-${{ runner.os }}-otp${{ env.OTP_VERSION }}-${{ hashFiles('hidama-fdb/adapters/stub/mix.lock') }}
       - run: mix local.hex --force && mix local.rebar --force && mix deps.get
-      - name: The stub answers the golden wire vectors over HTTP/3
+      - name: The stub's storage order, restart and golden wire vectors over HTTP/3
         run: mix test
