@@ -1,10 +1,18 @@
-name: ci
+name: hidama-fdb
+
+# The CI of the hidama-fdb tree, which lives under hidama-fdb/ since the repository was folded in here.
 
 on:
   push:
     branches: [main]
+    paths: ["hidama-fdb/**", ".github/workflows/hidama-fdb-ci.yml"]
   pull_request:
+    paths: ["hidama-fdb/**", ".github/workflows/hidama-fdb-ci.yml"]
   merge_group:
+
+defaults:
+  run:
+    working-directory: hidama-fdb
 
 # Cancel a superseded run only on pull requests. cancel-in-progress is false for merge_group and
 # push, and each merge-queue entry has a distinct ref (so a distinct group), so the merge queue and

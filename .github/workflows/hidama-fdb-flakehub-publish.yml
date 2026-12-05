@@ -12,6 +12,7 @@ on:
   push:
     branches:
       - main
+    paths: ["hidama-fdb/**", ".github/workflows/hidama-fdb-flakehub-publish.yml"]
   workflow_dispatch: {}
 
 concurrency:
@@ -35,6 +36,9 @@ jobs:
       - uses: DeterminateSystems/determinate-nix-action@d807decd753207f0fad037e6bef17ded35c92b04 # v3.24.5
       - uses: DeterminateSystems/flakehub-push@e001ee821cdb763ef120c01f1048bfb2f938bb9c # v7
         with:
+          # The flake keeps its FlakeHub name from before hidama-fdb was folded in here.
+          name: V-Sekai-fire/hidama-fdb
+          directory: hidama-fdb
           tag: ${{ steps.ver.outputs.tag }}
           rev: ${{ github.sha }}
           visibility: public
