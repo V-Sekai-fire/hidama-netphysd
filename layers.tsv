@@ -46,6 +46,7 @@ layers.tsv	server
 layers_allowlist.tsv	server
 scripts/build-resident-guest.sh	server
 scripts/check_netphys_layers.py	server
+scripts/check_netphys_vendor_names.py	server
 scripts/layers_selftest/allowlist.tsv	server
 scripts/layers_selftest/key_inventory.tsv	server
 scripts/layers_selftest/layers.tsv	server
