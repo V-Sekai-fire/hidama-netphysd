@@ -33,6 +33,13 @@ def relation (id : Int) (keys values : List Element) : Element :=
 def negation (goal : Element) : Element := tuple [text "not", goal]
 def compare (operator : String) (left right : Element) : Element :=
   tuple [text "compare", text operator, left, right]
+def collect (count : Nat) (template goal list : Element) : Element :=
+  tuple [text "collect", int count, template, goal, list]
+
+/-- The list `t₁ :: t₂ :: … :: ()` as pairs. -/
+def termList : List Element → Element
+  | [] => atom (tuple [])
+  | term :: rest => pair term (termList rest)
 
 /-! ## Requests -/
 
@@ -85,6 +92,54 @@ def scan : Element := relation greeting [var 0] [var 1]
 
 def scanQuery (options : List Element) : List Element := query space 2 scan [var 0, var 1] options
 
+def ruleRelation : Int := -1
+def direct : Int := 1
+def subgroup : Int := 2
+def grant : Int := 3
+def member : Int := 4
+def reach : Int := 5
+def canRead : Int := 6
+
+def schemaRow (id : Int) (name : String) (keys values : List Element) : Element :=
+  assert 0 [number id, number 0] [atom (text name), atom (tuple keys), atom (tuple values)]
+
+def ruleSchema : Element :=
+  schemaRow ruleRelation "rule" [column "relation" .integer, column "clause" .integer]
+    [column "variables" .integer, column "head" .nested, column "body" .nested]
+
+def pairColumns (first second : String) (secondFamily : TypeFamily) : List Element :=
+  [column first .integer, column second secondFamily]
+
+def rebacSchemas : List Element := [
+  schemaRow direct "direct" (pairColumns "user" "group" .integer) [],
+  schemaRow subgroup "subgroup" (pairColumns "group" "parent" .integer) [],
+  schemaRow grant "grant" (pairColumns "group" "object" .string) [],
+  schemaRow member "member" (pairColumns "user" "group" .integer) [],
+  schemaRow reach "reach" (pairColumns "group" "ancestor" .integer) [],
+  schemaRow canRead "can_read" (pairColumns "user" "object" .string) []
+]
+
+def rebacFacts : List Element := [
+  assert direct [number 1, number 10] [],
+  assert subgroup [number 10, number 20] [],
+  assert subgroup [number 20, number 30] [],
+  assert grant [number 10, atom (text "memo")] [],
+  assert grant [number 30, atom (text "doc")] []
+]
+
+def ruleRow (id : Int) (clause variables : Nat) (head : List Element) (body : Element) : Element :=
+  assert ruleRelation [number id, number clause] [atom (int variables), atom (tuple head), atom body]
+
+/-- Right recursion over acyclic facts, so every search is finite. -/
+def rebacRules : List Element := [
+  ruleRow member 0 2 [var 0, var 1] (relation direct [var 0, var 1] []),
+  ruleRow member 1 3 [var 0, var 1] (conj [relation direct [var 0, var 2] [], relation reach [var 2, var 1] []]),
+  ruleRow reach 0 2 [var 0, var 1] (relation subgroup [var 0, var 1] []),
+  ruleRow reach 1 3 [var 0, var 1] (conj [relation subgroup [var 0, var 2] [], relation reach [var 2, var 1] []]),
+  ruleRow canRead 0 3 [var 0, var 1] (conj [relation member [var 0, var 2] [], relation grant [var 2, var 1] []])
+]
+
+
 def steps : List Step := [
   .reset "a fresh store holds only the root schema row",
   .exchange "a schema row catalogues relation 1, greeting: key id integer, value count integer"
@@ -115,6 +170,14 @@ def steps : List Step := [
     (query space 2 (fresh 1 (conj [unify (var 2) (atom (text "x")), unify (var 0) (pair (var 2) (var 1))]))
       [var 0] [])
     [answers [[pair (atom (text "x")) (var 0)]], done 2],
+  .exchange "collect gathers a template over every answer, in answer order, into one list"
+    (query space 1 (collect 2 (pair (var 1) (var 2)) (relation greeting [var 1] [var 2]) (var 0)) [var 0] [])
+    [answers [[termList [pair (number 1) (number 42), pair (number 2) (number 7)]]], done 2],
+  .exchange "drop and take cut the answer stream (Ecto offset and limit)"
+    (scanQuery [option "drop" 1, option "take" 1]) [answers [[number 2, number 7]], done 2],
+  .exchange "collect over a stream the fuel cannot finish is an error, never a partial list"
+    (query space 1 (collect 2 (var 1) (relation greeting [var 1] [var 2]) (var 0)) [var 0] [option "fuel" 0])
+    [error "fuel_exhausted" []],
   .exchange "no fuel: the first suspension cannot be forced"
     (scanQuery [option "fuel" 0]) [error "fuel_exhausted" []],
   .exchange "a relation with no schema row"
@@ -161,7 +224,21 @@ def steps : List Step := [
     (commit space 1 [] [] [assert greeting [var 0] [number 1]]) [error "instantiation" []],
   .exchange "retract_prefix with an empty prefix clears the relation"
     (commit space 0 [] [] [retractPrefix greeting []]) [committed 6 []],
-  .exchange "an empty relation: no answers frame, only done" (scanQuery []) [done 6]
+  .exchange "an empty relation: no answers frame, only done" (scanQuery []) [done 6],
+  .reset "rules: a derived relation is clauses in the pinned rule relation, and a query calls it like a fact",
+  .exchange "the rule relation (-1) is catalogued in space 0"
+    (commit 0 0 [] [] [ruleSchema]) [committed 1 []],
+  .exchange "facts and rules in one commit: member and can_read over direct, subgroup and grant"
+    (commit space 0 [] [] (rebacSchemas ++ rebacFacts ++ rebacRules)) [committed 2 []],
+  .exchange "a recursive rule: member reaches every ancestor group"
+    (query space 1 (relation member [number 1, var 0] []) [var 0] [])
+    [answers [[number 10], [number 20], [number 30]], done 2],
+  .exchange "a rule over a rule: can_read joins member and grant on a shared variable"
+    (query space 1 (relation canRead [number 1, var 0] []) [var 0] [])
+    [answers [[atom (text "memo")], [atom (text "doc")]], done 2],
+  .exchange "a clause whose body uses a variable beyond its count is refused"
+    (commit space 0 [] [] [ruleRow member 2 1 [var 0, var 0] (relation direct [var 0, var 1] [])])
+    [error "nonconforming" [int (-1)]]
 ]
 
 end Hidama.WireCases
