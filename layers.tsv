@@ -8,6 +8,7 @@ path	owner
 .clang-format	server
 .clang-tidy	server
 .github/workflows/netphys.yml	server
+.github/workflows/reuse.yml	server
 .gitignore	server
 CMakeLists.txt	server
 LICENSE	server
