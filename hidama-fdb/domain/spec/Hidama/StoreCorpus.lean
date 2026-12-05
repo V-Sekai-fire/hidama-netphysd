@@ -15,23 +15,6 @@ namespace Hidama.StoreCorpus
 
 open Hidama.TupleCodec Hidama.StoreCases
 
-mutual
-def elementText : Element → String
-  | .bytes value => "b:" ++ hexOf value
-  | .string value => "s:" ++ hexOf (utf8Bytes value)
-  | .nested elements => "(" ++ elementsText elements ++ ")"
-  | .integer value => "i:" ++ toString value
-  | .double bits => "d:" ++ hexOf (bigEndian 8 bits.toNat)
-  | .boolean value => toString value
-
-def elementsText : List Element → String
-  | [] => ""
-  | [element] => elementText element
-  | element :: rest => elementText element ++ " " ++ elementsText rest
-end
-
-def tupleText (tuple : List Element) : String := "(" ++ elementsText tuple ++ ")"
-
 def tupleLine (name : String) (tuple : List Element) : String :=
   if validElements tuple then s!"pack\t{tupleText tuple}\t{hexOf (pack tuple)}"
   else s!"refuse\t{tupleText tuple}\t{name}"

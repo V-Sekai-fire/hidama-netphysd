@@ -22,6 +22,10 @@ lean_exe «store-vectors» where
 lean_exe «store-corpus» where
   root := `Hidama.StoreCorpus
 
+-- Writes the golden exchanges of the logic API over HTTP/3 (docs/design/ecto-wire-v1.md); CI fails if the committed file differs.
+lean_exe «wire-corpus» where
+  root := `Hidama.WireCorpus
+
 -- Runs the FlowRV frontier witnesses through plausible's deepening ladder.
 lean_exe «flowrv-witnesses» where
   root := `Hidama.FlowRVWitnesses
