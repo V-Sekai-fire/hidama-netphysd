@@ -10,6 +10,7 @@ path	owner
 .github/workflows/netphys.yml	server
 .github/workflows/reuse.yml	server
 .gitignore	server
+AGENTS.md	server
 CMakeLists.txt	server
 LICENSE	server
 LICENSES/Apache-2.0.txt	server
