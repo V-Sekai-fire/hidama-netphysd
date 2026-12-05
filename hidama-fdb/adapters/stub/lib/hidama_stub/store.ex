@@ -1,18 +1,25 @@
 defmodule HidamaStub.Store do
   @moduledoc """
-  The stub's in-memory relational store. TEST DOUBLE ONLY: it stands in for FoundationDB so the
-  Ecto adapter can be built before the hidama server's API exists.
+  The stub's relational store. TEST DOUBLE ONLY: the real store is FoundationDB; this one stands in
+  for it so the Ecto adapter can be built before the hidama server's API exists.
 
   Rows are FDB key and value bytes, `(space, relation, key columns…)` to `(version, value
-  columns…)`, packed with `Hidama.Tuple`, as `domain/spec/Hidama/RelationalStore.lean` lays them
-  out. Every commit makes a new immutable snapshot, so a query reads any earlier version, and a
-  write log gives commits FDB's read-conflict check.
+  columns…)`, packed with `Hidama.Tuple` as `domain/spec/Hidama/RelationalStore.lean` lays them out,
+  in a `HidamaStub.Storage` (RocksDB) under a configurable data directory, so they persist across
+  restarts.
+
+  **Isolation.** This process is the single writer: commits run one at a time, each one's checks and
+  operations read the latest version through the commit's own pending writes, and its writes go to
+  storage as one atomic batch. A commit that names an older read version fails with `conflict` when
+  a later commit wrote a key in a range its checks read, so commits are serializable, as FDB's
+  are. Queries read a storage snapshot per version; the last #{100} versions are kept, and older
+  ones (and every version before a restart) answer `transaction_too_old`.
   """
 
   use GenServer
 
   alias Hidama.Tuple
-  alias HidamaStub.Kanren
+  alias HidamaStub.{Kanren, View}
 
   @meta_layout %{
     name: "schema",
@@ -21,104 +28,117 @@ defmodule HidamaStub.Store do
   }
   @families [0x01, 0x02, 0x05, 0x14, 0x21, 0x26]
   @default_fuel 10_000_000
+  @kept_versions 100
+  # Outside the tuple keyspace (no type code is 0xFF), as FDB's system keys are.
+  @version_key <<0xFF, "hidama_stub/version">>
+  @storage HidamaStub.Storage.RocksDB
 
-  def start_link(options), do: GenServer.start_link(__MODULE__, :ok, name: Keyword.get(options, :name, __MODULE__))
+  @doc "Opens the store in `:directory` (required) and registers it as `:name`."
+  def start_link(options) do
+    directory = Keyword.fetch!(options, :directory)
+    GenServer.start_link(__MODULE__, directory, name: Keyword.get(options, :name, __MODULE__))
+  end
 
   @doc "Empties the store back to the root schema row at version 0 (an Elixir call, not a wire request)."
   def reset(store \\ __MODULE__), do: GenServer.call(store, :reset)
 
   @doc """
-  Remembers the current store, so `restore/1` can return to it: a test harness migrates once and
-  restores before each test, since the stub has no SQL sandbox. Elixir calls, not wire requests.
+  Remembers the current rows, so `restore/1` can bring them back as a new version: a test harness
+  migrates once and restores before each test, since the stub has no SQL sandbox. Elixir calls, not
+  wire requests.
   """
   def checkpoint(store \\ __MODULE__), do: GenServer.call(store, :checkpoint)
   def restore(store \\ __MODULE__), do: GenServer.call(store, :restore)
 
-  @doc "The snapshot at `read_version` (`:latest` for the newest)."
+  @doc "The read view at `read_version` (`:latest` for the newest)."
   def snapshot(store, read_version), do: GenServer.call(store, {:snapshot, read_version})
 
   @doc "Runs a commit request inside the store process, so commits are serial."
-  def commit(store, request), do: GenServer.call(store, {:commit, request})
+  def commit(store, request), do: GenServer.call(store, {:commit, request}, 60_000)
 
   @impl GenServer
-  def init(:ok), do: {:ok, empty()}
+  def init(directory) do
+    with {:ok, database} <- @storage.open(directory),
+         {:ok, reader} <- @storage.snapshot(database) do
+      version =
+        case @storage.get(reader, @version_key) do
+          {:ok, bytes} -> bytes |> Tuple.unpack() |> elem(1) |> hd()
+          :not_found -> 0
+        end
 
-  defp empty, do: %{version: 0, snapshots: %{0 => :gb_trees.empty()}, writes: []}
-
-  @impl GenServer
-  def handle_call(:reset, _from, _state), do: {:reply, :ok, empty()}
-  def handle_call(:checkpoint, _from, state), do: {:reply, :ok, Map.put(state, :checkpoint, Map.delete(state, :checkpoint))}
-
-  def handle_call(:restore, _from, state) do
-    case Map.fetch(state, :checkpoint) do
-      {:ok, saved} -> {:reply, :ok, Map.put(saved, :checkpoint, saved)}
-      :error -> {:reply, {:error, :no_checkpoint}, state}
+      {:ok, %{database: database, version: version, readers: %{version => reader}, writes: [], checkpoint: nil}}
     end
   end
 
+  @impl GenServer
+  def terminate(_reason, state) do
+    Enum.each(Map.values(state.readers), &@storage.release/1)
+    @storage.close(state.database)
+  end
+
+  @impl GenServer
+  def handle_call(:reset, _from, state) do
+    {:reply, :ok, write_version(state, [{:clear_range, <<>>, <<0xFF>>}], [<<>>], 0)}
+  end
+
+  def handle_call(:checkpoint, _from, state) do
+    view = View.new(@storage, Map.fetch!(state.readers, state.version))
+    {:reply, :ok, %{state | checkpoint: View.read_prefix(view, <<>>)}}
+  end
+
+  def handle_call(:restore, _from, %{checkpoint: nil} = state), do: {:reply, {:error, :no_checkpoint}, state}
+
+  def handle_call(:restore, _from, state) do
+    rows = Enum.reject(state.checkpoint, fn {key, _value} -> key == @version_key end)
+    operations = [{:clear_range, <<>>, <<0xFF>>} | Enum.map(rows, fn {key, value} -> {:put, key, value} end)]
+    {:reply, :ok, write_version(state, operations, [<<>>], state.version + 1)}
+  end
 
   def handle_call({:snapshot, :latest}, _from, state),
-    do: {:reply, {:ok, state.version, Map.fetch!(state.snapshots, state.version)}, state}
+    do: {:reply, {:ok, state.version, View.new(@storage, Map.fetch!(state.readers, state.version))}, state}
 
   def handle_call({:snapshot, read_version}, _from, state) do
-    case Map.fetch(state.snapshots, read_version) do
-      {:ok, tree} -> {:reply, {:ok, read_version, tree}, state}
+    case Map.fetch(state.readers, read_version) do
+      {:ok, reader} -> {:reply, {:ok, read_version, View.new(@storage, reader)}, state}
       :error -> {:reply, {:error, "transaction_too_old", []}, state}
     end
   end
 
   def handle_call({:commit, {space, variables, options, checks, operations}}, _from, state) do
     case run_commit(state, space, variables, options, checks, operations) do
-      {:ok, tree, written, allocated} ->
+      {:ok, view, written, allocated} ->
         version = state.version + 1
-
-        next = %{
-          state
-          | version: version,
-            snapshots: Map.put(state.snapshots, version, tree),
-            writes: [{version, written} | state.writes]
-        }
-
-        {:reply, {:ok, version, allocated}, next}
+        {:reply, {:ok, version, allocated}, write_version(state, View.operations(view), written, version)}
 
       {:error, code, detail} ->
         {:reply, {:error, code, detail}, state}
     end
   end
 
+  # One atomic batch: the operations and the new version number together.
+  defp write_version(state, operations, written, version) do
+    :ok = @storage.write(state.database, operations ++ [{:put, @version_key, Tuple.pack!([version])}])
+    {:ok, reader} = @storage.snapshot(state.database)
+    readers = Map.put(state.readers, version, reader)
+    {kept, dropped} = Enum.split_with(readers, fn {kept_version, _reader} -> kept_version > version - @kept_versions end)
+    Enum.each(dropped, fn {_version, old_reader} -> @storage.release(old_reader) end)
+    writes = Enum.take([{version, written} | state.writes], @kept_versions)
+    %{state | version: version, readers: Map.new(kept), writes: writes}
+  end
+
   ## Reads, shared by queries and commit checks.
 
-  @doc "An evaluation environment over one snapshot."
-  def environment(tree, space, options) do
+  @doc "An evaluation environment over one read view."
+  def environment(view, space, options) do
     fuel = :counters.new(1, [])
     :counters.put(fuel, 1, Keyword.get(options, :fuel, @default_fuel))
-    %{tree: tree, space: space, fuel: fuel}
+    %{view: view, space: space, fuel: fuel}
   end
 
   @doc "The rows of `relation` in the environment's space whose key starts with `prefix`, in key order."
   def read_prefix(environment, relation, prefix) do
-    start = Tuple.pack!([environment.space, relation | prefix])
-    record_read(start)
-
-    rows_from(:gb_trees.iterator_from(start, environment.tree), start)
-    |> Enum.map(fn {key, value} ->
-      {:ok, [_space, _relation | key_columns]} = Tuple.unpack(key)
-      {:ok, [_version | value_columns]} = Tuple.unpack(value)
-      {key_columns, value_columns}
-    end)
-  end
-
-  defp rows_from(iterator, prefix) do
-    case :gb_trees.next(iterator) do
-      {key, value, next} ->
-        case :binary.longest_common_prefix([key, prefix]) == byte_size(prefix) do
-          true -> [{key, value} | rows_from(next, prefix)]
-          false -> []
-        end
-
-      :none ->
-        []
-    end
+    record_read(Tuple.pack!([environment.space, relation | prefix]))
+    View.rows(environment.view, environment.space, relation, prefix)
   end
 
   # A commit's checks record every range they read; those are its read-conflict ranges.
@@ -130,12 +150,12 @@ defmodule HidamaStub.Store do
   end
 
   @doc "The layouts of `relation` in `space`, by version; relation 0 is the meta-schema."
-  def layouts(tree, space, relation) do
+  def layouts(view, space, relation) do
     catalog_space = catalog_space(space, relation)
     meta = %{0 => @meta_layout}
 
     from_rows =
-      rows_from(:gb_trees.iterator_from(Tuple.pack!([catalog_space, 0, relation]), tree), Tuple.pack!([catalog_space, 0, relation]))
+      View.read_prefix(view, Tuple.pack!([catalog_space, 0, relation]))
       |> Map.new(fn {key, value} ->
         {:ok, [_space, 0, ^relation, version]} = Tuple.unpack(key)
         {:ok, [_meta_version | columns]} = Tuple.unpack(value)
@@ -149,7 +169,7 @@ defmodule HidamaStub.Store do
     end
   end
 
-  def catalogued?(tree, space, relation), do: map_size(layouts(tree, space, relation)) > 0
+  def catalogued?(view, space, relation), do: map_size(layouts(view, space, relation)) > 0
 
   defp catalog_space(_space, relation) when relation <= 0, do: 0
   defp catalog_space(space, _relation), do: space
@@ -178,20 +198,20 @@ defmodule HidamaStub.Store do
 
   defp run_commit(state, space, variables, options, checks, operations) do
     read_version = Keyword.get(options, :read_version, state.version)
-    tree = Map.fetch!(state.snapshots, state.version)
+    view = View.new(@storage, Map.fetch!(state.readers, state.version))
 
-    with :ok <- run_checks(state, tree, space, read_version, checks),
-         {:ok, next_tree, written, bindings} <- apply_operations(tree, space, variables, operations, [], %{}) do
-      {:ok, next_tree, written, Enum.map(Enum.sort(Map.keys(bindings)), &Map.fetch!(bindings, &1))}
+    with :ok <- run_checks(state, view, space, read_version, checks),
+         {:ok, next_view, written, bindings} <- apply_operations(view, space, variables, operations, [], %{}) do
+      {:ok, next_view, written, Enum.map(Enum.sort(Map.keys(bindings)), &Map.fetch!(bindings, &1))}
     end
   end
 
-  defp run_checks(state, tree, space, read_version, checks) do
+  defp run_checks(state, view, space, read_version, checks) do
     checks
     |> Enum.with_index()
     |> Enum.reduce_while(:ok, fn {{kind, goal}, index}, :ok ->
       Process.put(:hidama_stub_reads, [])
-      environment = environment(tree, space, [])
+      environment = environment(view, space, [])
       result = Kanren.take(environment, Kanren.run(environment, 0, goal), 1)
       reads = Process.delete(:hidama_stub_reads)
 
@@ -218,23 +238,23 @@ defmodule HidamaStub.Store do
     binary_part(left, 0, shorter) == binary_part(right, 0, shorter)
   end
 
-  defp apply_operations(tree, _space, _variables, [], written, bindings), do: {:ok, tree, written, bindings}
+  defp apply_operations(view, _space, _variables, [], written, bindings), do: {:ok, view, written, bindings}
 
-  defp apply_operations(tree, space, variables, [operation | rest], written, bindings) do
-    case apply_operation(tree, space, variables, operation, bindings) do
-      {:ok, next_tree, writes, next_bindings} ->
-        apply_operations(next_tree, space, variables, rest, writes ++ written, next_bindings)
+  defp apply_operations(view, space, variables, [operation | rest], written, bindings) do
+    case apply_operation(view, space, variables, operation, bindings) do
+      {:ok, next_view, writes, next_bindings} ->
+        apply_operations(next_view, space, variables, rest, writes ++ written, next_bindings)
 
       {:error, code, detail} ->
         {:error, code, detail}
     end
   end
 
-  defp apply_operation(tree, space, _variables, {:allocate, level, relation}, bindings) do
+  defp apply_operation(view, space, _variables, {:allocate, level, relation}, bindings) do
     prefix = Tuple.pack!([space, relation])
 
     largest =
-      rows_from(:gb_trees.iterator_from(prefix, tree), prefix)
+      View.read_prefix(view, prefix)
       |> Enum.flat_map(fn {key, _value} ->
         case Tuple.unpack(key) do
           {:ok, [_space, _relation, first | _rest]} when :erlang.is_integer(first) -> [first]
@@ -243,46 +263,53 @@ defmodule HidamaStub.Store do
       end)
       |> Enum.max(fn -> 0 end)
 
-    {:ok, tree, [prefix], Map.put(bindings, level, largest + 1)}
+    {:ok, view, [prefix], Map.put(bindings, level, largest + 1)}
   end
 
-  defp apply_operation(tree, space, _variables, {:assert, relation, keys, values}, bindings) do
+  defp apply_operation(view, space, _variables, {:assert, relation, keys, values}, bindings) do
     with {:ok, key_elements} <- ground(keys, bindings),
          {:ok, value_elements} <- ground(values, bindings),
-         {:ok, version, layout} <- latest_layout(tree, space, relation),
+         {:ok, version, layout} <- latest_layout(view, space, relation),
          :ok <- conforms(relation, layout, key_elements, value_elements),
-         :ok <- catalog_add(tree, space, relation, key_elements, value_elements) do
+         :ok <- valid_rule(relation, value_elements),
+         :ok <- catalog_add(view, space, relation, key_elements, value_elements) do
       key = Tuple.pack!([space, relation | key_elements])
-      {:ok, :gb_trees.enter(key, Tuple.pack!([version | value_elements]), tree), [key], bindings}
+      {:ok, View.put(view, key, Tuple.pack!([version | value_elements])), [key], bindings}
     end
   end
 
-  defp apply_operation(_tree, _space, _variables, {:retract, 0, keys}, _bindings),
+  defp apply_operation(_view, _space, _variables, {:retract, 0, keys}, _bindings),
     do: {:error, "catalog_refused", Enum.map(keys, &atom_value/1)}
 
-  defp apply_operation(tree, space, _variables, {:retract, relation, keys}, bindings) do
+  defp apply_operation(view, space, _variables, {:retract, relation, keys}, bindings) do
     with {:ok, key_elements} <- ground(keys, bindings),
-         {:ok, _version, _layout} <- latest_layout(tree, space, relation) do
+         {:ok, _version, _layout} <- latest_layout(view, space, relation) do
       key = Tuple.pack!([space, relation | key_elements])
-      {:ok, :gb_trees.delete_any(key, tree), [key], bindings}
+      {:ok, View.delete(view, key), [key], bindings}
     end
   end
 
-  defp apply_operation(_tree, _space, _variables, {:retract_prefix, 0, _keys}, _bindings),
+  defp apply_operation(_view, _space, _variables, {:retract_prefix, 0, _keys}, _bindings),
     do: {:error, "catalog_refused", [0]}
 
-  defp apply_operation(tree, space, _variables, {:retract_prefix, relation, keys}, bindings) do
+  defp apply_operation(view, space, _variables, {:retract_prefix, relation, keys}, bindings) do
     with {:ok, key_elements} <- ground(keys, bindings),
-         {:ok, _version, _layout} <- latest_layout(tree, space, relation) do
+         {:ok, _version, _layout} <- latest_layout(view, space, relation) do
       prefix = Tuple.pack!([space, relation | key_elements])
 
-      cleared =
-        rows_from(:gb_trees.iterator_from(prefix, tree), prefix)
-        |> Enum.reduce(tree, fn {key, _value}, acc -> :gb_trees.delete_any(key, acc) end)
-
-      {:ok, cleared, [prefix], bindings}
+      {:ok, View.clear_prefix(view, prefix), [prefix], bindings}
     end
   end
+
+  # A rule row (relation -1) must parse as a clause, or no query could run it.
+  defp valid_rule(-1, value) do
+    case Kanren.valid_rule?(value) do
+      true -> :ok
+      false -> {:error, "nonconforming", [-1]}
+    end
+  end
+
+  defp valid_rule(_relation, _value), do: :ok
 
   defp atom_value({:atom, element}), do: element
   defp atom_value(_other), do: []
@@ -303,8 +330,8 @@ defmodule HidamaStub.Store do
     end)
   end
 
-  defp latest_layout(tree, space, relation) do
-    case layouts(tree, space, relation) do
+  defp latest_layout(view, space, relation) do
+    case layouts(view, space, relation) do
       empty when map_size(empty) == 0 ->
         {:error, "unknown_relation", [relation]}
 
@@ -334,8 +361,8 @@ defmodule HidamaStub.Store do
   defp family_of(value) when :erlang.is_boolean(value), do: 0x26
 
   # Catalog.add of RelationalStore.lean, for rows of relation 0.
-  defp catalog_add(tree, space, 0, [relation, version], values) do
-    existing = layouts(tree, space, relation)
+  defp catalog_add(view, space, 0, [relation, version], values) do
+    existing = layouts(view, space, relation)
 
     with {:ok, layout} <- layout_of(values),
          true <- space == catalog_space(space, relation),
@@ -348,7 +375,7 @@ defmodule HidamaStub.Store do
     end
   end
 
-  defp catalog_add(_tree, _space, _relation, _keys, _values), do: :ok
+  defp catalog_add(_view, _space, _relation, _keys, _values), do: :ok
 
   defp meta_extension?(layout) do
     layout.key_columns == @meta_layout.key_columns and
