@@ -12,6 +12,7 @@ defmodule HidamaStub.Kanren do
   alias HidamaStub.Store
 
   @operators ["<", "<=", ">", ">=", "!="]
+  @rule_relation -1
 
   ## Parsing: wire goals into checked goals with de Bruijn levels.
 
@@ -51,7 +52,13 @@ defmodule HidamaStub.Kanren do
              {:ok, right_term} <- parse_term(right, depth),
              do: {:ok, {:compare, operator, left_term, right_term}}
 
-      [tag | _rest] when :erlang.is_binary(tag) and tag not in ["==", "fresh", "conj", "disj", "relation", "not", "compare"] ->
+      ["collect", count, template, body, list] when :erlang.is_integer(count) and count >= 0 ->
+        with {:ok, template_term} <- parse_term(template, depth + count),
+             {:ok, parsed} <- parse_goal(body, depth + count, catalog_check),
+             {:ok, list_term} <- parse_term(list, depth),
+             do: {:ok, {:collect, count, template_term, parsed, list_term}}
+
+      [tag | _rest] when :erlang.is_binary(tag) and tag not in ["==", "fresh", "conj", "disj", "relation", "not", "compare", "collect"] ->
         {:error, "unsupported", [tag]}
 
       _malformed ->
@@ -107,9 +114,10 @@ defmodule HidamaStub.Kanren do
   end
 
   @doc """
-  Pulls up to `count` answers from a stream. Answers `{:ok, states, rest}` or `{:error, reason}`.
+  Pulls up to `count` answers (or `:all`) from a stream. Answers `{:ok, states, rest}` or `{:error, reason}`.
   """
   def take(_environment, stream, 0), do: {:ok, [], stream}
+  def take(_environment, [], _count), do: {:ok, [], []}
 
   def take(environment, stream, count) do
     case stream do
@@ -120,7 +128,7 @@ defmodule HidamaStub.Kanren do
         {:error, reason}
 
       [state | rest] ->
-        with {:ok, states, remainder} <- take(environment, rest, count - 1),
+        with {:ok, states, remainder} <- take(environment, rest, one_fewer(count)),
              do: {:ok, [state | states], remainder}
 
       suspension when :erlang.is_function(suspension, 0) ->
@@ -130,6 +138,9 @@ defmodule HidamaStub.Kanren do
         end
     end
   end
+
+  defp one_fewer(:all), do: :all
+  defp one_fewer(count), do: count - 1
 
   defp spend_fuel(%{fuel: counter}) do
     case :counters.get(counter, 1) do
@@ -177,6 +188,19 @@ defmodule HidamaStub.Kanren do
     fn state -> mplus(first_goal.(state), rest_goal.(state)) end
   end
 
+  @doc "A stored rule row as a clause goal over the call's arguments."
+  def clause_goal({[_relation, _clause], [variables, head, body]}, arguments) do
+    {:ok, head_terms} = parse_terms(head, variables)
+    {:ok, body_goal} = parse_goal(body, variables, fn _relation -> :ok end)
+    {:clause, variables, head_terms, arguments, body_goal}
+  end
+
+  @doc "Whether a rule row's value `(variables, head, body)` parses at depth `variables`."
+  def valid_rule?([variables, head, body]) when :erlang.is_integer(variables) and variables >= 0,
+    do: match?({:ok, _terms}, parse_terms(head, variables)) and match?({:ok, _goal}, parse_goal(body, variables, fn _relation -> :ok end))
+
+  def valid_rule?(_value), do: false
+
   defp evaluate({:relation, id, keys, values}, levels, environment) do
     fn {substitution, counter} ->
       fn ->
@@ -185,14 +209,48 @@ defmodule HidamaStub.Kanren do
         prefix = ground_prefix(key_terms)
         rows = Store.read_prefix(environment, id, prefix)
 
-        Enum.flat_map(rows, fn {row_keys, row_values} ->
-          with true <- length(row_keys) == length(key_terms) and length(row_values) == length(value_terms),
-               {:ok, extended} <- unify_all(key_terms ++ value_terms, Enum.map(row_keys ++ row_values, &{:atom, &1}), substitution) do
-            [{extended, counter}]
-          else
-            _no_match -> []
+        facts =
+          Enum.flat_map(rows, fn {row_keys, row_values} ->
+            with true <- length(row_keys) == length(key_terms) and length(row_values) == length(value_terms),
+                 {:ok, extended} <- unify_all(key_terms ++ value_terms, Enum.map(row_keys ++ row_values, &{:atom, &1}), substitution) do
+              [{extended, counter}]
+            else
+              _no_match -> []
+            end
+          end)
+
+        # Facts first, then each clause of the relation's rules, interleaved.
+        clauses = Enum.map(Store.read_prefix(environment, @rule_relation, [id]), &clause_goal(&1, key_terms ++ value_terms))
+        mplus(facts, evaluate({:disj, clauses}, [], environment).({substitution, counter}))
+      end
+    end
+  end
+
+  defp evaluate({:clause, variables, head, arguments, body}, _levels, environment) do
+    fn {substitution, counter} ->
+      clause_levels = Enum.to_list(counter..(counter + variables - 1)//1)
+      bound = Enum.zip_with(head, arguments, fn head_term, argument -> {:unify, head_term, {:term, argument}} end)
+      evaluate({:conj, bound ++ [body]}, clause_levels, environment).({substitution, counter + variables})
+    end
+  end
+
+  defp evaluate({:collect, count, template, body, list}, levels, environment) do
+    fn {substitution, counter} ->
+      inner_levels = levels ++ Enum.to_list(counter..(counter + count - 1)//1)
+
+      case take(environment, evaluate(body, inner_levels, environment).({substitution, counter + count}), :all) do
+        {:ok, answers, _rest} ->
+          items = Enum.map(answers, fn {answer_substitution, _counter} -> walk_deep(resolve(template, inner_levels), answer_substitution) end)
+          collected = Enum.reduce(Enum.reverse(items), {:atom, []}, fn item, tail -> {:pair, item, tail} end)
+          next_counter = Enum.reduce(answers, counter + count, fn {_substitution, answer_counter}, acc -> max(acc, answer_counter) end)
+
+          case unify(resolve(list, levels), collected, substitution) do
+            {:ok, extended} -> [{extended, next_counter}]
+            :fail -> []
           end
-        end)
+
+        {:error, reason} ->
+          {:error, reason}
       end
     end
   end
@@ -245,6 +303,7 @@ defmodule HidamaStub.Kanren do
   defp ground_prefix(_rest), do: []
 
   def resolve({:level, level}, levels), do: {:var, Enum.at(levels, level)}
+  def resolve({:term, term}, _levels), do: term
   def resolve({:pair, car, cdr}, levels), do: {:pair, resolve(car, levels), resolve(cdr, levels)}
   def resolve(term, _levels), do: term
 
