@@ -4,6 +4,7 @@
   "h2": {:hex, :h2, "0.19.1", "05dbc49ffa03f7cb8d1570b1ada452dd4bb695cd65a1215ceb3a17bdb808b72d", [:rebar3], [], "hexpm", "6acebcd21ed871b318c00baba56af4a43383e9053ac4446983c9a6ea65886c85"},
   "idna": {:hex, :idna, "8.0.0", "bb8795a18aadce07dce6a3928c4fcae74ac66eaf95186b46ea11598bccc719f9", [:rebar3], [], "hexpm", "e0c5ce7846f14515af66142a55b8097d5f46d10df9235e781f168bef5622bcf9"},
   "quic": {:hex, :quic, "3.3.2", "e51e36e8bd81cdf42a692a284b917275e398151d67227e69d70eb79287ac9ab1", [:rebar3], [{:idna, "~> 8.0", [hex: :idna, repo: "hexpm", optional: false]}], "hexpm", "83675bfe6281abb6f0a68d208b8890ebd072e1d1110e80efb0794bfdb53b2fab"},
+  "rocksdb": {:hex, :rocksdb, "3.2.1", "9d95ea785c108697370595f70753f0e3931b5a5e700c0a73a7251b858ce0ea4a", [:rebar3], [], "hexpm", "387c2781c1e98d7d080218ebe20d71aff04e34e68e0efe1c57c11130be846c51"},
   "telemetry": {:hex, :telemetry, "1.4.3", "d0333fa869361e6833d6ff8e806ff4d8553fe1332fcce0af86c7381951a1dc2f", [:rebar3], [], "hexpm", "17a63581cf2e832a238287f5fe6811e8ca1f333249f1376ad653164a3c4770d4"},
   "webtransport": {:hex, :webtransport, "0.5.14", "bac9bb12dab515ed6b0819bbc137af135492bcfdb44834a21b8f61a8ecc762e2", [:rebar3], [{:h2, "~> 0.19.1", [hex: :h2, repo: "hexpm", optional: false]}, {:quic, "~> 3.3.0", [hex: :quic, repo: "hexpm", optional: false]}], "hexpm", "eb6aef7e31cca4d5f0262df0d83fa1f5acf124f7d4e914d48e7f7df2660f0056"},
 }

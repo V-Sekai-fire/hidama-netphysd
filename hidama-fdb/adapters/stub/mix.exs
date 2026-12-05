@@ -16,7 +16,9 @@ defmodule HidamaStub.MixProject do
   defp deps do
     [
       {:hidama, path: "../driver"},
-      {:webtransport, "~> 0.5.14"}
+      {:webtransport, "~> 0.5.14"},
+      # The stub's storage engine (Apache-2.0); a NIF built from source with cmake.
+      {:rocksdb, "== 3.2.1"}
     ]
   end
 end

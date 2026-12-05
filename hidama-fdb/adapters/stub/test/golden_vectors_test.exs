@@ -5,7 +5,9 @@ defmodule HidamaStub.GoldenVectorsTest do
   @external_resource @corpus
 
   setup_all do
-    {:ok, stub} = HidamaStub.start()
+    directory = Path.join(System.tmp_dir!(), "hidama_stub_golden_#{System.unique_integer([:positive])}")
+    {:ok, stub} = HidamaStub.start(data_directory: directory)
+    on_exit(fn -> File.rm_rf(directory) end)
     {:ok, connection} = Hidama.Connection.start_link(port: stub.port, cacertfile: stub.cacertfile)
     on_exit(fn -> HidamaStub.stop(stub) end)
     %{stub: stub, connection: connection}
