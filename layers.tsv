@@ -8,10 +8,15 @@ path	owner
 .clang-format	server
 .clang-tidy	server
 .github/workflows/netphys.yml	server
+.github/workflows/reuse.yml	server
 .gitignore	server
 CMakeLists.txt	server
 LICENSE	server
+LICENSES/Apache-2.0.txt	server
+LICENSES/CC0-1.0.txt	server
+LICENSES/MIT.txt	server
 README.md	server
+REUSE.toml	server
 docs/CARVE_MAP.md	server
 flake.lock	server
 flake.nix	server
