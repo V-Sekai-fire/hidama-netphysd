@@ -47,6 +47,10 @@ jobs:
       - name: Check the committed codec corpora are what the spec generates
         if: ${{ !cancelled() }}
         run: nix develop --command bash -lc 'cd domain/spec && lake exe store-corpus .lake/store-tuple-v1.txt .lake/store-rows-v1.txt .lake/store-programs-v1.txt && diff -u corpus/store-tuple-v1.txt .lake/store-tuple-v1.txt && diff -u corpus/store-rows-v1.txt .lake/store-rows-v1.txt && diff -u corpus/store-programs-v1.txt .lake/store-programs-v1.txt'
+      # The stub server and the Ecto adapter replay the wire vectors, so they must be exactly what the spec generates.
+      - name: Check the committed wire vectors are what the spec generates
+        if: ${{ !cancelled() }}
+        run: nix develop --command bash -lc 'cd domain/spec && lake exe wire-corpus .lake/wire-v1.txt && diff -u corpus/wire-v1.txt .lake/wire-v1.txt'
       # The programs corpus's casync blob must be what desync itself makes and reads.
       - name: Check the casync blobs against desync
         if: ${{ !cancelled() }}
