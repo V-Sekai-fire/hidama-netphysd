@@ -13,6 +13,7 @@ CMakeLists.txt	server
 LICENSE	server
 README.md	server
 docs/CARVE_MAP.md	server
+flake.lock	server
 flake.nix	server
 guests/byte_smoke_guest.c	server
 guests/mjc_world_guest.build.sh	server
