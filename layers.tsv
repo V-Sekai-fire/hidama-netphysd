@@ -37,6 +37,7 @@ include/netphys/NetphysFeedFrames.h	server
 include/netphys/NetphysHold.h	server
 include/netphys/NetphysIncoming.h	server
 include/netphys/NetphysLeaves.h	server
+include/netphys/NetphysNodeId.h	server
 include/netphys/NetphysSnapshot.h	server
 include/netphys/NetphysWire.h	server
 include/netphys/netphys_hand_track.h	server
