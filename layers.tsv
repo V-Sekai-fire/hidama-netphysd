@@ -37,6 +37,7 @@ include/netphys/NetphysFeedFrames.h	server
 include/netphys/NetphysHold.h	server
 include/netphys/NetphysIncoming.h	server
 include/netphys/NetphysLeaves.h	server
+include/netphys/NetphysNodeId.h	server
 include/netphys/NetphysSnapshot.h	server
 include/netphys/NetphysWire.h	server
 include/netphys/netphys_hand_track.h	server
@@ -46,6 +47,7 @@ layers.tsv	server
 layers_allowlist.tsv	server
 scripts/build-resident-guest.sh	server
 scripts/check_netphys_layers.py	server
+scripts/check_netphys_vendor_names.py	server
 scripts/layers_selftest/allowlist.tsv	server
 scripts/layers_selftest/key_inventory.tsv	server
 scripts/layers_selftest/layers.tsv	server
