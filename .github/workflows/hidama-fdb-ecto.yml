@@ -64,3 +64,48 @@ jobs:
       - run: mix local.hex --force && mix local.rebar --force && mix deps.get
       - name: The stub's storage order, restart and golden wire vectors over HTTP/3
         run: mix test
+
+  # Ecto's own integration suites (ecto and ecto_sql 3.15.0) against PostgreSQL and against
+  # Hidama.EctoAdapter on the stub. ratchet.txt records which tests pass on each: PostgreSQL must
+  # match it exactly, and Hidama may only gain passes, never lose one.
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:17.12
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: hidama-fdb/adapters/parity
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ env.OTP_VERSION }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            hidama-fdb/adapters/parity/deps
+            hidama-fdb/adapters/parity/_build
+          key: parity-${{ runner.os }}-otp${{ env.OTP_VERSION }}-${{ hashFiles('hidama-fdb/adapters/parity/mix.lock') }}
+      - run: mix local.hex --force && mix local.rebar --force && mix deps.get
+      # A failing test is a result, not a step failure; the ratchet judges the results file.
+      - name: Ecto's suites on PostgreSQL
+        run: PARITY_ADAPTER=postgres PARITY_RESULTS=results/postgres.txt PG_URL=postgres:postgres@127.0.0.1 mix test || true
+      - name: Ecto's suites on Hidama.EctoAdapter over the stub
+        run: PARITY_ADAPTER=hidama PARITY_RESULTS=results/hidama.txt mix test || true
+      - name: PostgreSQL passes what ratchet.txt records
+        run: elixir ratchet.exs check postgres results/postgres.txt
+      - name: Hidama keeps every pass ratchet.txt records
+        run: elixir ratchet.exs check hidama results/hidama.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: parity-results
+          path: hidama-fdb/adapters/parity/results/
