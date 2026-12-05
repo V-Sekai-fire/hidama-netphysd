@@ -268,10 +268,11 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
 
-      - name: clang-format 19 changes no C or C++ file outside third_party
+      # hidama-fdb/ came in by subtree with its own formatting, which this gate never covered.
+      - name: clang-format 19 changes no C or C++ file outside third_party and hidama-fdb
         run: |
           sudo apt-get install -y clang-format-19
-          git ls-files -z -- '*.c' '*.h' '*.cpp' '*.hpp' ':(exclude)third_party' | xargs -0 -r clang-format-19 -i
+          git ls-files -z -- '*.c' '*.h' '*.cpp' '*.hpp' ':(exclude)third_party' ':(exclude)hidama-fdb' | xargs -0 -r clang-format-19 -i
           git diff --exit-code
 
   account-names:
