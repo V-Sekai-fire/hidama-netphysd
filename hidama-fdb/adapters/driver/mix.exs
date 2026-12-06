@@ -18,6 +18,8 @@ defmodule Hidama.MixProject do
   defp deps do
     [
       {:ecto, "~> 3.12"},
+      # Ecto.Adapter.Migration and its DDL structs.
+      {:ecto_sql, "~> 3.12"},
       # Pure-Erlang WebTransport over HTTP/3 (Apache-2.0); it brings the pure-Erlang quic.
       {:webtransport, "~> 0.5.14"}
     ]

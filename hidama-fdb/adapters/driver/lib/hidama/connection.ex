@@ -56,15 +56,25 @@ defmodule Hidama.Connection do
       }
       |> put_present(:cacertfile, options |> Keyword.get(:cacertfile) |> charlist_or_nil())
 
-    case :webtransport.connect(host, port, Wire.path(), connect_options) do
-      {:ok, session} -> {:ok, %{session: session, streams: %{}}}
+    state = %{session: nil, streams: %{}, endpoint: {host, port, connect_options}}
+
+    case connect(state) do
+      {:ok, connected} -> {:ok, connected}
       {:error, reason} -> {:stop, {:connect_failed, reason}}
     end
   end
 
+  defp connect(%{session: nil, endpoint: {host, port, connect_options}} = state) do
+    with {:ok, session} <- :webtransport.connect(host, port, Wire.path(), connect_options),
+         do: {:ok, %{state | session: session}}
+  end
+
+  defp connect(state), do: {:ok, state}
+
   @impl GenServer
   def handle_call({:request, bytes}, from, state) do
-    with {:ok, stream} <- :webtransport.open_stream(state.session, :bidi),
+    with {:ok, state} <- connect(state),
+         {:ok, stream} <- :webtransport.open_stream(state.session, :bidi),
          :ok <- :webtransport.send(state.session, stream, bytes, :fin) do
       {:noreply, put_in(state.streams[stream], {from, []})}
     else
@@ -102,8 +112,11 @@ defmodule Hidama.Connection do
     end
   end
 
-  def handle_info({:webtransport, session, :closed}, %{session: session} = state),
-    do: {:stop, :session_closed, state}
+  # An idle session closes; the requests in flight fail and the next request connects again.
+  def handle_info({:webtransport, session, :closed}, %{session: session} = state) do
+    Enum.each(state.streams, fn {_stream, {from, _chunks}} -> GenServer.reply(from, {:error, :session_closed}) end)
+    {:noreply, %{state | session: nil, streams: %{}}}
+  end
 
   def handle_info(_other, state), do: {:noreply, state}
 
