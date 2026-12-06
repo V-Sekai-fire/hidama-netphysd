@@ -123,6 +123,20 @@ the clause has `variables` fresh variables. Calling `("relation", r, keys, value
 relation runs, per clause, `fresh variables` around `("conj", ("==", head, keys ++ values), body)`.
 A clause whose head or body does not parse at that depth is refused at commit as `nonconforming`.
 
+**Rows are the source; queries run the compiled form** (owner decision, 2026-12-06). The rule rows
+are the source of truth, one row per clause, and a client reads and writes only them. When a commit
+changes a space's rule rows, the server compiles that space's rule set into a resolved program
+(kind 1 in [`one-engine.md`](one-engine.md)): clauses decoded once, constants interned, variables
+numbered into slots, relations resolved to indices. The program is a content-addressed blob,
+catalogued by a `program` row and cached under the SHA-512/256 hash of the rule rows in key order, so
+a rule set that comes back to an earlier state reuses its program. Compiling is part of the commit:
+a commit whose rule set does not compile is refused, and every query runs the program of the rule
+set at its read version. Compiling changes speed, never answers; the answers are those of the rows
+read as written here.
+
+The stub does not compile. It reads and parses a relation's rule rows at each call, which is the
+same answers with a cache that always misses.
+
 ### Tabling
 
 Every relation that has clauses is **tabled** (owner decision, 2026-12-06). A tabled relation
