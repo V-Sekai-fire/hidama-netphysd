@@ -1,15 +1,17 @@
-import Hidama.Tuple
+import Hidama.LogicRequests
 /-!
 # hidama — the golden exchanges of the logic API over HTTP/3, version 1
 
 The requests and responses of `docs/design/ecto-wire-v1.md`, as tuples. `lake exe wire-corpus` packs
-them into `corpus/wire-v1.txt`. The answers are written here by hand, because the microKanren kernel
-(V-Sekai-fire/hidama-netphysd#57) is not specified yet; #57 takes them over and computes them.
+them into `corpus/wire-v1.txt`. A query's or a resume's responses are not written here: `WireReplay`
+computes them with the kernel (`Hidama/Kanren.lean`, V-Sekai-fire/hidama-netphysd#57) over the rows the
+commits before it wrote. A commit's response is written by hand, because commits are the store's.
 Versions are a fresh store's: 0 after a reset, one more per commit.
 -/
 namespace Hidama.WireCases
 
 open Hidama.TupleCodec
+open Hidama.LogicRequests (error)
 
 def text (value : String) : Element := .string value
 def int (value : Int) : Element := .integer value
@@ -64,18 +66,16 @@ def allocate (level : Nat) (id : Int) : Element := tuple [text "allocate", int l
 
 /-! ## Responses -/
 
-def answers (rows : List (List Element)) : List Element := [text "answers", tuple (rows.map tuple)]
-def more (continuation : Element) : List Element := [text "more", continuation]
-def done (readVersion : Nat) : List Element := [text "done", int readVersion]
 def committed (version : Nat) (allocated : List Element) : List Element :=
   [text "committed", int version, tuple allocated]
-def error (code : String) (detail : List Element) : List Element := [text "error", text code, tuple detail]
 
 /-! ## The exchanges -/
 
 inductive Step where
   | reset (name : String)
   | exchange (name : String) (request : List Element) (responses : List (List Element))
+  /-- A request whose responses the kernel computes. -/
+  | computed (name : String) (request : List Element)
   /-- A request frame whose payload is these raw bytes, not a packed request. -/
   | raw (name : String) (payload : List UInt8) (responses : List (List Element))
 
@@ -148,51 +148,46 @@ def steps : List Step := [
   .exchange "two rows in one commit"
     (commit space 0 [] [] [assert greeting [number 1] [number 42], assert greeting [number 2] [number 7]])
     [committed 2 []],
-  .exchange "a relation goal with free keys reads the relation in key order"
-    (scanQuery []) [answers [[number 1, number 42], [number 2, number 7]], done 2],
-  .exchange "a bound key is a point read"
-    (query space 1 (relation greeting [number 1] [var 0]) [var 0] []) [answers [[number 42]], done 2],
-  .exchange "a full page ends with more and a continuation"
-    (scanQuery [option "limit" 1])
-    [answers [[number 1, number 42]], more (tuple [tuple (scanQuery [option "limit" 1]), int 2, int 1])],
-  .exchange "resume skips the answers already sent, at the first page's read version"
-    (resume (tuple [tuple (scanQuery [option "limit" 1]), int 2, int 1]))
-    [answers [[number 2, number 7]], done 2],
-  .exchange "disj interleaves: the relation goal suspends, so the unification answers first"
-    (query space 1 (disj [relation greeting [var 0] [number 42], unify (var 0) (number 5)]) [var 0] [])
-    [answers [[number 5], [number 1]], done 2],
-  .exchange "conj joins a relation goal with a comparison of ground atoms"
-    (query space 2 (conj [scan, compare ">" (var 1) (number 10)]) [var 0, var 1] [])
-    [answers [[number 1, number 42]], done 2],
-  .exchange "not succeeds when its goal has no answer"
-    (query space 2 (conj [scan, negation (unify (var 1) (number 42))]) [var 0, var 1] [])
-    [answers [[number 2, number 7]], done 2],
-  .exchange "fresh binds the next level; a pair and an unbound variable reify"
+  .computed "a relation goal with free keys reads the relation in key order"
+    (scanQuery []),
+  .computed "a bound key is a point read"
+    (query space 1 (relation greeting [number 1] [var 0]) [var 0] []),
+  .computed "a full page ends with more and a continuation"
+    (scanQuery [option "limit" 1]),
+  .computed "resume skips the answers already sent, at the first page's read version"
+    (resume (tuple [tuple (scanQuery [option "limit" 1]), int 2, int 1])),
+  .computed "disj interleaves: the relation goal suspends, so the unification answers first"
+    (query space 1 (disj [relation greeting [var 0] [number 42], unify (var 0) (number 5)]) [var 0] []),
+  .computed "conj joins a relation goal with a comparison of ground atoms"
+    (query space 2 (conj [scan, compare ">" (var 1) (number 10)]) [var 0, var 1] []),
+  .computed "not succeeds when its goal has no answer"
+    (query space 2 (conj [scan, negation (unify (var 1) (number 42))]) [var 0, var 1] []),
+  .computed "fresh binds the next level; a pair and an unbound variable reify"
     (query space 2 (fresh 1 (conj [unify (var 2) (atom (text "x")), unify (var 0) (pair (var 2) (var 1))]))
-      [var 0] [])
-    [answers [[pair (atom (text "x")) (var 0)]], done 2],
-  .exchange "collect gathers a template over every answer, in answer order, into one list"
-    (query space 1 (collect 2 (pair (var 1) (var 2)) (relation greeting [var 1] [var 2]) (var 0)) [var 0] [])
-    [answers [[termList [pair (number 1) (number 42), pair (number 2) (number 7)]]], done 2],
-  .exchange "drop and take cut the answer stream (Ecto offset and limit)"
-    (scanQuery [option "drop" 1, option "take" 1]) [answers [[number 2, number 7]], done 2],
-  .exchange "collect over a stream the fuel cannot finish is an error, never a partial list"
-    (query space 1 (collect 2 (var 1) (relation greeting [var 1] [var 2]) (var 0)) [var 0] [option "fuel" 0])
-    [error "fuel_exhausted" []],
-  .exchange "no fuel: the first suspension cannot be forced"
-    (scanQuery [option "fuel" 0]) [error "fuel_exhausted" []],
-  .exchange "a relation with no schema row"
-    (query space 1 (relation 9 [var 0] []) [var 0] []) [error "unknown_relation" [int 9]],
-  .exchange "a comparison of an unbound variable"
-    (query space 2 (compare "<" (var 0) (var 1)) [] []) [error "instantiation" []],
-  .exchange "a variable outside its scope"
-    (query space 1 (unify (var 1) (number 1)) [var 0] []) [error "malformed" []],
+      [var 0] []),
+  .computed "collect gathers a template over every answer, in answer order, into one list"
+    (query space 1 (collect 2 (pair (var 1) (var 2)) (relation greeting [var 1] [var 2]) (var 0)) [var 0] []),
+  .computed "drop and take cut the answer stream (Ecto offset and limit)"
+    (scanQuery [option "drop" 1, option "take" 1]),
+  .computed "collect over a stream the fuel cannot finish is an error, never a partial list"
+    (query space 1 (collect 2 (var 1) (relation greeting [var 1] [var 2]) (var 0)) [var 0] [option "fuel" 0]),
+  .computed "no fuel: the first suspension cannot be forced"
+    (scanQuery [option "fuel" 0]),
+  .computed "a relation with no schema row"
+    (query space 1 (relation 9 [var 0] []) [var 0] []),
+  .computed "a comparison of an unbound variable"
+    (query space 2 (compare "<" (var 0) (var 1)) [] []),
+  .computed "a variable outside its scope"
+    (query space 1 (unify (var 1) (number 1)) [var 0] []),
   .raw "a frame that does not unpack" [0x02, 0x71] [error "malformed" []],
-  .exchange "a tuple that is not a request" [text "query"] [error "malformed" []],
-  .exchange "a version the server does not speak" [text "query", int 2] [error "unsupported_version" [int 1]],
-  .exchange "subscribe is reserved" [text "subscribe", int 1] [error "unsupported" [text "subscribe"]],
-  .exchange "a goal the server does not have"
-    (query space 0 (tuple [text "aggregate"]) [] []) [error "unsupported" [text "aggregate"]],
+  .computed "a tuple that is not a request"
+    [text "query"],
+  .computed "a version the server does not speak"
+    [text "query", int 2],
+  .computed "subscribe is reserved"
+    [text "subscribe", int 1],
+  .computed "a goal the server does not have"
+    (query space 0 (tuple [text "aggregate"]) [] []),
   .exchange "a none check with an answer fails, and the commit writes nothing"
     (commit space 0 [] [check "none" (fresh 1 (relation greeting [number 1] [var 0]))]
       [assert greeting [number 1] [number 0]])
@@ -207,10 +202,10 @@ def steps : List Step := [
     [error "conflict" []],
   .exchange "allocate binds one more than the largest key"
     (commit space 1 [] [] [allocate 0 greeting, assert greeting [var 0] [number 5]]) [committed 4 [int 3]],
-  .exchange "a query reads at an older read version"
-    (scanQuery [option "read_version" 2]) [answers [[number 1, number 42], [number 2, number 7]], done 2],
-  .exchange "the latest version holds the later writes"
-    (scanQuery []) [answers [[number 1, number 43], [number 2, number 7], [number 3, number 5]], done 4],
+  .computed "a query reads at an older read version"
+    (scanQuery [option "read_version" 2]),
+  .computed "the latest version holds the later writes"
+    (scanQuery []),
   .exchange "retract clears one row" (commit space 0 [] [] [retract greeting [number 3]]) [committed 5 []],
   .exchange "a row that does not fit the layout"
     (commit space 0 [] [] [assert greeting [atom (text "x")] [number 1]]) [error "nonconforming" [int 1]],
@@ -225,25 +220,23 @@ def steps : List Step := [
     (commit space 1 [] [] [assert greeting [var 0] [number 1]]) [error "instantiation" []],
   .exchange "retract_prefix with an empty prefix clears the relation"
     (commit space 0 [] [] [retractPrefix greeting []]) [committed 6 []],
-  .exchange "an empty relation: no answers frame, only done" (scanQuery []) [done 6],
+  .computed "an empty relation: no answers frame, only done"
+    (scanQuery []),
   .reset "rules: a derived relation is clauses in the pinned rule relation, and a query calls it like a fact",
   .exchange "the rule relation (-1) is catalogued in space 0"
     (commit 0 0 [] [] [ruleSchema]) [committed 1 []],
   .exchange "facts and rules in one commit: member and can_read over direct, subgroup and grant"
     (commit space 0 [] [] (rebacSchemas ++ rebacFacts ++ rebacRules)) [committed 2 []],
-  .exchange "left recursion over a cyclic graph terminates by tabling: member reaches every group once"
-    (query space 1 (relation member [number 1, var 0] []) [var 0] [])
-    [answers [[number 10], [number 20], [number 30]], done 2],
-  .exchange "a tabled call answers in tuple order of its arguments: can_read joins member and grant"
-    (query space 1 (relation canRead [number 1, var 0] []) [var 0] [])
-    [answers [[atom (text "doc")], [atom (text "memo")]], done 2],
-  .exchange "a call variant with both arguments free saturates the whole relation"
-    (query space 2 (relation member [var 0, var 1] []) [var 0, var 1] [])
-    [answers [[number 1, number 10], [number 1, number 20], [number 1, number 30]], done 2],
-  .exchange "the deny verdict: a user in no group reads nothing"
-    (query space 1 (relation canRead [number 2, var 0] []) [var 0] []) [done 2],
-  .exchange "recursion through negation is refused, not looped"
-    (query space 1 (relation lonely [var 0] []) [var 0] []) [error "unstratified" []],
+  .computed "left recursion over a cyclic graph terminates by tabling: member reaches every group once"
+    (query space 1 (relation member [number 1, var 0] []) [var 0] []),
+  .computed "a tabled call answers in tuple order of its arguments: can_read joins member and grant"
+    (query space 1 (relation canRead [number 1, var 0] []) [var 0] []),
+  .computed "a call variant with both arguments free saturates the whole relation"
+    (query space 2 (relation member [var 0, var 1] []) [var 0, var 1] []),
+  .computed "the deny verdict: a user in no group reads nothing"
+    (query space 1 (relation canRead [number 2, var 0] []) [var 0] []),
+  .computed "recursion through negation is refused, not looped"
+    (query space 1 (relation lonely [var 0] []) [var 0] []),
   .exchange "a clause whose body uses a variable beyond its count is refused"
     (commit space 0 [] [] [ruleRow member 2 1 [var 0, var 0] (relation subgroup [var 0, var 1] [])])
     [error "nonconforming" [int (-1)]],
@@ -259,15 +252,37 @@ def steps : List Step := [
       assert postTitles [number 1] [atom (text "hello")],
       assert posts [number 2] [number 5]])
     [committed 2 []],
-  .exchange "reading the column: its row, or not one; an absent title stays an unbound variable"
+  .computed "reading the column: its row, or not one; an absent title stays an unbound variable"
     (query space 4 (conj [relation posts [var 0] [var 1],
         disj [relation postTitles [var 0] [var 2], negation (fresh 1 (relation postTitles [var 0] [var 3]))]])
-      [var 0, var 1, var 2] [])
-    [answers [[number 1, number 3, atom (text "hello")], [number 2, number 5, var 0]], done 2],
-  .exchange "is_nil is the not branch alone"
+      [var 0, var 1, var 2] []),
+  .computed "is_nil is the not branch alone"
     (query space 2 (conj [relation posts [var 0] [var 1], negation (fresh 1 (relation postTitles [var 0] [var 2]))])
       [var 0] [])
-    [answers [[number 2]], done 2]
+]
+
+/-! ## Tabling's order gate
+
+Not in the corpus: `wire-corpus` replays these twice, deriving variants and clauses forward and then in
+reverse, and fails if any answer differs. A parallel fixpoint must pass the same gate. -/
+
+def reach : Int := 8
+
+/-- Three clauses for one relation, so the order they are applied in can show. -/
+def orderSteps : List Step := [
+  .reset "tabling's answers do not depend on the order variants and clauses are derived in",
+  .exchange "the subgroup graph and reach: a base clause, a left-recursive one and a reflexive one"
+    (commit space 0 [] [] (rebacSchemas ++ [schemaRow reach "reach" (pairColumns "group" "ancestor" .integer) []]
+      ++ rebacFacts ++ [
+        ruleRow reach 0 2 [var 0, var 1] (relation subgroup [var 0, var 1] []),
+        ruleRow reach 1 3 [var 0, var 1] (conj [relation reach [var 0, var 2] [], relation subgroup [var 2, var 1] []]),
+        ruleRow reach 2 2 [var 0, var 0] (relation subgroup [var 0, var 1] [])]))
+    [committed 1 []],
+  .computed "reach from one group" (query space 1 (relation reach [number 20, var 0] []) [var 0] []),
+  .computed "reach between every pair" (query space 2 (relation reach [var 0, var 1] []) [var 0, var 1] []),
+  .computed "member through reach's table, in a lower stratum"
+    (query space 1 (conj [relation member [number 1, var 0] [], negation (relation reach [var 0, number 99] [])])
+      [var 0] [])
 ]
 
 end Hidama.WireCases
