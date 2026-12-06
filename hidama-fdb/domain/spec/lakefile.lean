@@ -55,3 +55,7 @@ lean_exe «takeover-witnesses» where
 -- Writes the programs corpus's large blob as desync's chunk store and caibx; CI runs desync on it.
 lean_exe «store-desync-export» where
   root := `Hidama.StoreDesyncExport
+
+-- Spike 5036: FlowRV compiled into microKanren, gate count and throughput on the chair's sit script.
+lean_exe «flowrv-kanren-bench» where
+  root := `Hidama.FlowRVKanrenBench
