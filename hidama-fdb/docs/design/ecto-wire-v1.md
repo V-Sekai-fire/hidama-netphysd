@@ -109,8 +109,8 @@ A goal is a nested tuple whose first element is a string tag.
   scan. A row matches only if its value has as many columns as `values`.
 - **Negation is stratified.** A `not` sees the store, never an answer of the query it is in. Its body
   may bind only its own `fresh` variables.
-- **A relation goal on a rule** resolves the rule's clauses (below) after the relation's stored facts:
-  `disj` of the facts, then each clause in clause order.
+- **A relation goal on a rule is tabled** (below): it answers the relation's stored facts and every
+  answer its clauses derive, each once, in tuple order.
 - Unknown tags answer `unsupported` with the tag.
 
 ### Rules
@@ -123,9 +123,34 @@ the clause has `variables` fresh variables. Calling `("relation", r, keys, value
 relation runs, per clause, `fresh variables` around `("conj", ("==", head, keys ++ values), body)`.
 A clause whose head or body does not parse at that depth is refused at commit as `nonconforming`.
 
-Recursion terminates when the search is finite: right recursion over acyclic facts does (the
-vectors' `reach`). Left recursion and cyclic facts make the answer stream infinite, so such a query
-ends in `fuel_exhausted`; tabling for them is a question for V-Sekai-fire/hidama-netphysd#57.
+### Tabling
+
+Every relation that has clauses is **tabled** (owner decision, 2026-12-06). A tabled relation
+memoises its answers, so left recursion and cyclic facts terminate. Spike 5021's
+`member(U, G) :- member(U, G2), subgroup(G2, G)` runs as written over a cyclic subgroup graph, and
+the answers are the least fixpoint, the same as `RelEngine.lean`'s bottom-up saturation.
+
+- **Call variant.** A call is identified by its relation and its arguments, walked under the current
+  substitution and with unbound variables renamed in order of first appearance (the reified form).
+  Two calls that differ only in variable names share one table.
+- **Answer table.** Each variant has a set of answers: its arguments, which must be ground. A clause
+  that derives a non-ground answer ends the query in `instantiation`.
+- **Saturation.** The first call of a variant in a stratum leads it. The leader evaluates the facts and
+  every clause of every variant in progress in the stratum, again and again, until no table gains an
+  answer and no new variant appears. A recursive call to a variant in progress answers from that
+  variant's table as it stands. Saturation is monotone, so a finite answer set completes.
+- **Completion.** When a pass adds nothing, every variant in progress in the stratum is complete. A
+  later call of a complete variant answers from its table without evaluating anything.
+- **Answer order.** A tabled call answers in tuple order of its argument tuple (the packed bytes),
+  whatever the derivation order. This is pinned, and it is the key order a materialised view of the
+  relation would have.
+- **Fuel.** Saturation forces suspensions like any evaluation, and each costs one unit of the query's
+  fuel. An answer set that does not stay finite (a rule that builds ever longer pairs) ends in
+  `fuel_exhausted`.
+- **Strata.** The body of a `not` or a `collect` is its own stratum, because each needs a complete
+  answer set. A call there that reaches a variant still in progress in an outer stratum is recursion
+  through negation or aggregation, and the query ends in `unstratified`.
+- A relation without clauses is not tabled: a relation goal on it is one range read, in key order.
 
 ### Beyond the four primitives
 
@@ -239,6 +264,7 @@ Reserved for a later step (the hidama server's tier-1 API). Version 1 answers `u
 | `catalog_refused` | `r`, version | a `schema` row that `Catalog.add` refuses, or a retracted `schema` row |
 | `instantiation` | | a comparison of a variable, or an operation term that is not ground |
 | `fuel_exhausted` | | the fuel ran out |
+| `unstratified` | | a `not` or `collect` reaches a tabled call still in progress outside it |
 | `check_failed` | the check's index | a `none` check with an answer, or a `some` check without one |
 | `conflict` | | FDB `not_committed` (1020): a read-conflict range was written after the read version |
 | `transaction_too_old` | | FDB `transaction_too_old` (1007): the read version is gone |
