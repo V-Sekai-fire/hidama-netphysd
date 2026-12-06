@@ -169,4 +169,22 @@ def refused : List Refused := [
 
 def hexOf (bytes : List UInt8) : String := EntityPacket.hex bytes.toArray
 
+-- The element syntax of the corpora: b:<hex>, s:<hex>, i:<decimal>, d:<hex>, false, true, (…).
+mutual
+def elementText : Element → String
+  | .bytes value => "b:" ++ hexOf value
+  | .string value => "s:" ++ hexOf (utf8Bytes value)
+  | .nested elements => "(" ++ elementsText elements ++ ")"
+  | .integer value => "i:" ++ toString value
+  | .double bits => "d:" ++ hexOf (bigEndian 8 bits.toNat)
+  | .boolean value => toString value
+
+def elementsText : List Element → String
+  | [] => ""
+  | [element] => elementText element
+  | element :: rest => elementText element ++ " " ++ elementsText rest
+end
+
+def tupleText (tuple : List Element) : String := "(" ++ elementsText tuple ++ ")"
+
 end Hidama.StoreCases

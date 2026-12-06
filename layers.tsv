@@ -8,6 +8,7 @@ path	owner
 .clang-format	server
 .clang-tidy	server
 .github/workflows/hidama-fdb-ci.yml	server
+.github/workflows/hidama-fdb-ecto.yml	server
 .github/workflows/hidama-fdb-flakehub-publish.yml	server
 .github/workflows/netphys.yml	server
 .github/workflows/netphysd-release.yml	server
