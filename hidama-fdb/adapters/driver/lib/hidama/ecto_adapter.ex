@@ -7,7 +7,8 @@ defmodule Hidama.EctoAdapter do
   operation is one strictly serializable FDB transaction, and a query pages through `resume`
   continuations, so no transaction passes FDB's 5 s and 10 MB limits.
 
-  Each Ecto table is one relation, laid out as `docs/design/ecto-adapter-layout.md` describes (ETNF,
+  Each Ecto table is a base relation plus one relation per nullable column, where nil is an absent
+  row, as `docs/design/ecto-adapter-layout.md` describes (ETNF,
   the owner's decision of 2026-12-05). Slice 1 of V-Sekai-fire/hidama-netphysd#59 implements insert,
   get, update and delete, the `where field == value` / `is_nil` queries they need, and the minimal
   DDL that `Ecto.Migrator` needs to create tables. Other query forms raise `ArgumentError` until
@@ -170,10 +171,12 @@ defmodule Hidama.EctoAdapter do
   defp commit_inserts(adapter_meta, relation, rows) do
     plans = Enum.map(rows, &Layout.row_of_fields(relation, Map.new(&1)))
 
-    {operations, checks, _level} =
+    {operations, absent_keys, variables} =
       Enum.reduce(plans, {[], [], 0}, &insert_operations(relation, &1, &2))
 
-    case commit(adapter_meta, Enum.count(plans, &(&1.allocate != nil)), [], checks, operations) do
+    checks = Enum.map(absent_keys, fn {:absent, key} -> Wire.check("none", Layout.row_goal(relation, key)) end)
+
+    case commit(adapter_meta, variables, [], checks, operations) do
       {:ok, allocated} -> {:ok, Layout.fill_allocated(relation, plans, allocated)}
       {:error, "check_failed", _detail} -> {:error, :duplicate_key}
     end
@@ -181,20 +184,13 @@ defmodule Hidama.EctoAdapter do
 
   defp insert_operations(relation, %{allocate: nil} = plan, {operations, checks, level}) do
     key = Enum.map(plan.key, &Wire.atom/1)
-    absent = Wire.check("none", Layout.row_goal(relation, key))
-
-    {operations ++ [Wire.assert(relation.id, key, Enum.map(plan.values, &Wire.atom/1))],
-     checks ++ [absent], level}
+    {operations ++ Layout.insert_operations(relation, plan, key), checks ++ [{:absent, key}], level}
   end
 
   defp insert_operations(relation, plan, {operations, checks, level}) do
     key = [Wire.variable(level)]
 
-    {operations ++
-       [
-         Wire.allocate(level, relation.id),
-         Wire.assert(relation.id, key, Enum.map(plan.values, &Wire.atom/1))
-       ], checks, level + 1}
+    {operations ++ [Wire.allocate(level, relation.id) | Layout.insert_operations(relation, plan, key)], checks, level + 1}
   end
 
   @impl Ecto.Adapter.Schema
@@ -203,15 +199,7 @@ defmodule Hidama.EctoAdapter do
 
     change_row(adapter_meta, relation, filters, fn current ->
       updated = Map.merge(current, Layout.by_name(fields))
-      plan = Layout.row_of_fields(relation, updated)
-
-      {[
-         Wire.assert(
-           relation.id,
-           Enum.map(plan.key, &Wire.atom/1),
-           Enum.map(plan.values, &Wire.atom/1)
-         )
-       ], updated}
+      {Layout.write_operations(relation, Layout.row_of_fields(relation, updated)), updated}
     end)
     |> case do
       {:ok, row} -> {:ok, returned(row, returning)}
@@ -224,8 +212,7 @@ defmodule Hidama.EctoAdapter do
     {:ok, relation} = relation!(adapter_meta, schema_meta.prefix, schema_meta.source)
 
     change_row(adapter_meta, relation, filters, fn current ->
-      plan = Layout.row_of_fields(relation, current)
-      {[Wire.retract(relation.id, Enum.map(plan.key, &Wire.atom/1))], current}
+      {Layout.retract_operations(relation, Layout.row_of_fields(relation, current)), current}
     end)
     |> case do
       {:ok, row} -> {:ok, returned(row, returning)}
