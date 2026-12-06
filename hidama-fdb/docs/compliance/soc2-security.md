@@ -94,6 +94,56 @@ security-core notes.
   server secret); presigned uploads to SeaweedFS/Tigris (browser uploads direct, engine/gateway
   signs); **no transactional email** (identity providers already verify email — removes the main
   egress dependency).
+- **Three access layers and the machine layout (decided 2026-12-06).** The separation of duties is
+  three layers, each with its own access path:
+  - **Storefront:** the static site. It is a store page, holds only the play server's host name, and
+    has no live path to the engine.
+  - **Play:** clients reach the game only over HTTP/3. No client links or holds FoundationDB access.
+  - **Customer and support:** through contract-zone-backend, over HTTPS.
+
+  Each FDB machine runs fdbserver plus two sidecars: the HTTP/3 gateway (play) and contract-zone-backend.
+  Zone-backend is instanced per machine with no consensus of its own; any shared state is in FDB.
+
+  FoundationDB 8 has no tenants, so a cluster has no access control inside it. The separation is
+  therefore by cluster, and both clusters run on the same machines:
+
+  | Cluster | Holds | Client certificate held by |
+  |---|---|---|
+  | game | islands, physics, play state | the gateway sidecar and the zone-backend sidecar |
+  | customer | accounts, support records, and OpenBao's storage in its own subspace | the zone-backend sidecar and OpenBao |
+
+  - **Isolation:** each cluster's `tls_verify_peers` trusts only its own CA. Each fdbserver and sidecar
+    runs as its own OS user, with its own cluster file and ports.
+  - **Bao's storage subspace.** Bao's storage is a subspace of the customer cluster, and everything in
+    it is encrypted by Bao's barrier (AES-256-GCM, keyring locked by the transit seal).
+    - Zone-backend's customer certificate can reach those keys but cannot read them, and Bao detects
+      any change to them.
+    - Zone-backend could still delete or overwrite them, which is an availability risk. FDB backups of
+      the customer cluster are the recovery control.
+    - **Why a subspace and not a third cluster:**
+      - one fewer fdbserver, cluster file, CA, rotation, monitoring target and upgrade per machine;
+      - a lower idle overhead per machine;
+      - one backup snapshot restores customer ciphertext together with the Transit keys that decrypt
+        it, from the same moment.
+    - **What it costs:**
+      - **Shared failure.** If the customer cluster is down, Bao is down: no certificate renewals, staff
+        logins or new macaroon root keys. Play continues on open connections and cached grants until
+        certificates (hours) and grants expire.
+      - **Shared upgrades and load.** A customer-cluster upgrade also touches Bao, so zone-backend's
+        batch work (exports, reports) is rate-limited.
+      - **Start order.** The customer cluster comes up first, then Bao, then everything that needs a
+        fresh certificate.
+  - **Bao's own FDB certificate** comes from a root that does not depend on FDB (long-lived, or issued
+    by the raft-backed seal Bao), so a Bao outage cannot deadlock FDB and Bao at bootstrap.
+  - **Access runs one way:** zone-backend may reach game state (bans, restores), and every such write is
+    logged with the staff identity. The gateway never reaches the customer cluster, and so never reaches
+    Bao's storage.
+  - **Staff access:** a separate mTLS listener on zone-backend, which is not public, with a short-lived
+    staff certificate issued by Bao after OIDC+MFA plus a broad-scope macaroon. Customers use
+    zone-backend's public HTTPS listener with per-customer macaroons.
+  - **Customer personal data** is envelope-encrypted with Bao Transit before it is written, so the
+    customer cluster's data files hold ciphertext for those fields. Root on a host is the remaining
+    shared trust boundary. If an auditor wants more, the customer cluster moves to its own machines.
 - **Change management.** CI build pipeline; code review; `.claude/approvals.yml` policy; sentence-case
   atomic commits; no direct-to-prod deploy; build-time Node separated from a Node-free runtime.
 - **Monitoring.** OpenTelemetry → collector → AppSignal for security events (auth success/failure,
@@ -101,7 +151,8 @@ security-core notes.
 
 ### System boundary (what the eventual audit scopes in)
 
-Production FDB cluster (hidama engine subspace + OpenBao storage subspace on one cluster), OpenBao,
+The production FDB clusters (game, and customer with OpenBao's storage subspace, isolated by TLS peer
+verification on shared machines; see the three access layers above), OpenBao, the HTTP/3 gateway and zone-backend sidecars,
 the Elixir edge/control-plane, the `fdbserver` HTTP/3 data plane, the XDP steerer, the CI pipeline,
 and the static-site hosting/CDN. **Subservice organizations** (carve-out or inclusive): the compute hosting provider
 (compute), the object store if managed (Tigris / Cloudflare R2), the OIDC identity providers
@@ -409,12 +460,27 @@ operating and emitting evidence.
 4. **Make the capability crypto real (CC6.1/CC6.3).** Replace the `Macaroon.lean` stand-in HMAC with
    OpenBao Transit-backed signing; prove mint/verify end-to-end. *Why:* until this is real crypto the
    central access control is not a control. Medium effort.
+
+   Measured cost (spike, contract-zone-backend branch `spike/bao-fdb-certs-transit`):
+   - one Transit call is about 0.75 ms p50 on localhost TLS;
+   - a batch of 100 operations takes 1.45 ms (66K/s), and Bao refuses batches of 800 or more items;
+   - so a macaroon is verified once per grant and the grant is cached, as RFD 2288 says, never per
+     request;
+   - customer field encryption is batched, or uses envelope encryption with a cached data key.
 5. **Enforce MFA + stand up the console isolation (CC6.6).** Deploy OIDC + TOTP/passkeys enforcement;
    put the staff/ops console behind VPN/SSO/IP-allowlist with its code off the public servers.
    Medium effort, high audit impact (CC6.6 is a headline).
 6. **Configure + verify encryption at rest and in transit (CC6.1/CC6.7).** Turn on and verify FDB
    at-rest encryption with Bao-managed keys; verify TLS config end-to-end; evidence cert
    rotation via Bao PKI. Medium effort.
+
+   Measured (same spike):
+   - An FDB 8 client loads a renewed certificate only when its `TLS_CERT_REFRESH_DELAY_SECONDS` timer
+     fires, never on reconnect. A renewed certificate with the default timer failed after the old one
+     expired; with a 5 s timer, it reconnected.
+   - Every FDB process must set that knob well below the certificate lifetime.
+   - An open connection survives its certificate's expiry, so certificate lifetime limits new
+     connections only.
 
 **Tier 2 — the paper the auditor reads (policies & governance)**
 
