@@ -98,6 +98,8 @@ def grant : Int := 3
 def member : Int := 4
 def canRead : Int := 6
 def lonely : Int := 7
+def posts : Int := 1
+def postTitles : Int := 2
 
 def schemaRow (id : Int) (name : String) (keys values : List Element) : Element :=
   assert 0 [number id, number 0] [atom (text name), atom (tuple keys), atom (tuple values)]
@@ -244,7 +246,28 @@ def steps : List Step := [
     (query space 1 (relation lonely [var 0] []) [var 0] []) [error "unstratified" []],
   .exchange "a clause whose body uses a variable beyond its count is refused"
     (commit space 0 [] [] [ruleRow member 2 1 [var 0, var 0] (relation subgroup [var 0, var 1] [])])
-    [error "nonconforming" [int (-1)]]
+    [error "nonconforming" [int (-1)]],
+  .reset "nil is an absent row: a nullable column is its own relation keyed by the table's key",
+  .exchange "a table's base relation and its nullable column's relation, catalogued in one commit"
+    (commit space 0 [] [] [
+      schemaRow posts "posts" [column "id" .integer] [column "visits" .integer],
+      schemaRow postTitles "posts/title" [column "id" .integer] [column "title" .string]])
+    [committed 1 []],
+  .exchange "post 1 has a title, post 2 has none: no row for it, not a null"
+    (commit space 0 [] [] [
+      assert posts [number 1] [number 3],
+      assert postTitles [number 1] [atom (text "hello")],
+      assert posts [number 2] [number 5]])
+    [committed 2 []],
+  .exchange "reading the column: its row, or not one; an absent title stays an unbound variable"
+    (query space 4 (conj [relation posts [var 0] [var 1],
+        disj [relation postTitles [var 0] [var 2], negation (fresh 1 (relation postTitles [var 0] [var 3]))]])
+      [var 0, var 1, var 2] [])
+    [answers [[number 1, number 3, atom (text "hello")], [number 2, number 5, var 0]], done 2],
+  .exchange "is_nil is the not branch alone"
+    (query space 2 (conj [relation posts [var 0] [var 1], negation (fresh 1 (relation postTitles [var 0] [var 2]))])
+      [var 0] [])
+    [answers [[number 2]], done 2]
 ]
 
 end Hidama.WireCases
