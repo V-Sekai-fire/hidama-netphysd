@@ -105,27 +105,32 @@ security-core notes.
   Zone-backend is instanced per machine with no consensus of its own; any shared state is in FDB.
 
   FoundationDB 8 has no tenants, so a cluster has no access control inside it. The separation is
-  therefore by cluster, and every cluster runs on the same machines:
+  therefore by cluster, and both clusters run on the same machines:
 
   | Cluster | Holds | Client certificate held by |
   |---|---|---|
   | game | islands, physics, play state | the gateway sidecar and the zone-backend sidecar |
-  | customer | accounts, support records | the zone-backend sidecar only |
-  | OpenBao | Bao's barrier-encrypted storage | OpenBao only |
+  | customer | accounts, support records, and OpenBao's storage in its own subspace | the zone-backend sidecar and OpenBao |
 
   - **Isolation:** each cluster's `tls_verify_peers` trusts only its own CA. Each fdbserver and sidecar
     runs as its own OS user, with its own cluster file and ports.
+  - **Bao's storage subspace.** Bao's storage is a subspace of the customer cluster, and everything in
+    it is encrypted by Bao's barrier (AES-256-GCM, keyring locked by the transit seal).
+    - Zone-backend's customer certificate can reach those keys but cannot read them, and Bao detects
+      any change to them.
+    - Zone-backend could still delete or overwrite them, which is an availability risk. FDB backups of
+      the customer cluster are the recovery control.
   - **Bao's own FDB certificate** comes from a root that does not depend on FDB (long-lived, or issued
     by the raft-backed seal Bao), so a Bao outage cannot deadlock FDB and Bao at bootstrap.
   - **Access runs one way:** zone-backend may reach game state (bans, restores), and every such write is
-    logged with the staff identity. The gateway never reaches the customer or Bao cluster.
+    logged with the staff identity. The gateway never reaches the customer cluster, and so never reaches
+    Bao's storage.
   - **Staff access:** a separate mTLS listener on zone-backend, which is not public, with a short-lived
     staff certificate issued by Bao after OIDC+MFA plus a broad-scope macaroon. Customers use
     zone-backend's public HTTPS listener with per-customer macaroons.
   - **Customer personal data** is envelope-encrypted with Bao Transit before it is written, so the
     customer cluster's data files hold ciphertext for those fields. Root on a host is the remaining
-    shared trust boundary. If an auditor wants more, the customer and Bao clusters move to their own
-    machines.
+    shared trust boundary. If an auditor wants more, the customer cluster moves to its own machines.
 - **Change management.** CI build pipeline; code review; `.claude/approvals.yml` policy; sentence-case
   atomic commits; no direct-to-prod deploy; build-time Node separated from a Node-free runtime.
 - **Monitoring.** OpenTelemetry → collector → AppSignal for security events (auth success/failure,
@@ -133,8 +138,8 @@ security-core notes.
 
 ### System boundary (what the eventual audit scopes in)
 
-The production FDB clusters (game, customer and OpenBao, isolated by TLS peer verification on shared
-machines; see the three access layers above), OpenBao, the HTTP/3 gateway and zone-backend sidecars,
+The production FDB clusters (game, and customer with OpenBao's storage subspace, isolated by TLS peer
+verification on shared machines; see the three access layers above), OpenBao, the HTTP/3 gateway and zone-backend sidecars,
 the Elixir edge/control-plane, the `fdbserver` HTTP/3 data plane, the XDP steerer, the CI pipeline,
 and the static-site hosting/CDN. **Subservice organizations** (carve-out or inclusive): the compute hosting provider
 (compute), the object store if managed (Tigris / Cloudflare R2), the OIDC identity providers
