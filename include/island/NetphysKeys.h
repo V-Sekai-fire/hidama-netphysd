@@ -176,6 +176,14 @@ struct LeaseRecord {
 	uint64_t epoch = 0;
 	uint64_t expiry = 0;
 };
+inline std::string leaseKey(uint32_t p_zone) {
+	return authKey(LEASE_TAG, p_zone, 0);
+}
+
+inline std::string leaseStateKey(uint32_t p_zone) {
+	return authKey(LEASE_STATE_TAG, p_zone, 0);
+}
+
 inline std::string leaseValue(uint64_t p_owner, uint64_t p_epoch, uint64_t p_expiry) {
 	return valueU64(p_owner) + valueU64(p_epoch) + valueU64(p_expiry);
 }
