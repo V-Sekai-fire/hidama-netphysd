@@ -24,7 +24,7 @@ Flow's TCP `IConnection` request streams. The Rust `quinn`/`h3` prototype is dro
   failover, interleavings — and that is reachable through in-sim Flow request streams. The failover
   workload (see R2 / RFD66606-5008) is driven that way, so routing and failover stay inside the sim
   without QUIC in the loop.
-- The external QUIC path is exercised separately by the Fly.io crash-fault deploy, where real
+- The external QUIC path is exercised separately by the hosted crash-fault deploy, where real
   network behaviour is the point.
 
 See also RFD66606-5006 (transport-in-sim), which is the same boundary viewed from the test side.

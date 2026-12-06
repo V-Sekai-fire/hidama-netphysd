@@ -123,7 +123,7 @@ static int shardCount(const std::string& p_lo, const std::string& p_hi) {
 int main() {
 	const int64_t MIN = 0, EXT = 100000000; // 100 m world in µm
 	const uint32_t ZONE = 4242; // a scratch zone
-	const uint8_t TF = 10; // TF_TAG
+	constexpr uint8_t TF = 10; // TF_TAG
 	const uint8_t MONO = 90; // an append-log tag (the monotonic anti-pattern)
 	const int POP = 30000; // populate enough to force shard splits (tiny knobs)
 	const int BURST = 1000; // one tick's worth of pose updates

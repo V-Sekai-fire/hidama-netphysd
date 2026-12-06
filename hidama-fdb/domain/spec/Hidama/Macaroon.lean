@@ -4,7 +4,7 @@
 hidama's capability design (**RFD 2288**, "guest capabilities: macaroons minted from ReBAC") is a
 macaroon: a bearer token that a **ReBAC check (RFD 2200)** mints, carrying first-party **caveats** that
 narrow what it grants, chained so that a relaying party can *add* a caveat but no one can *remove* or
-change one. The chaining matches **superfly/macaroon** (Fly.io's Go implementation):
+change one. The chaining matches the **superfly/macaroon** Go implementation:
 
 * `t₀ = HMAC(rootKey, enc(nonce))` — the tag is seeded from the mint's root key and the macaroon's
   nonce (its identifier);

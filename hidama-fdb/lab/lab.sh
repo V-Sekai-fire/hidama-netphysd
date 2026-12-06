@@ -60,6 +60,7 @@ prefetch() {
 	done
 	if [ ! -x "$LAB_STATE/pinned/fdbcli" ]; then
 		local container
+		: "${LAB_FDBCLI_IMAGE:?set LAB_FDBCLI_IMAGE to the fdbcli image the deploy recipe names}"
 		container="$(podman create "$LAB_FDBCLI_IMAGE" /bin/true)"
 		podman cp "$container:/opt/netphys/bin/fdbcli" "$LAB_STATE/pinned/fdbcli"
 		podman rm "$container" >/dev/null

@@ -49,7 +49,8 @@ ALLOWED_INCLUDES = {
 # Every file in this repository needs an owner, even one that includes nothing ("" is the root).
 OWNED_DIRECTORIES = ("",)
 # Upstream snapshots: owned, but their own includes are not this gate's business.
-VENDORED_DIRECTORIES = ("third_party/hidama-wt/fz/thirdparty/",)
+# hidama-fdb/spike/ holds the archived repository's frozen spikes, kept as history and never built into netphysd.
+VENDORED_DIRECTORIES = ("third_party/hidama-wt/fz/thirdparty/", "hidama-fdb/spike/")
 # An include whose first directory is one of these, and that names no owned file, is FoundationDB itself.
 FOUNDATIONDB_DIRECTORIES = {"flow", "fdbclient", "fdbrpc", "fdbserver", "foundationdb", "fdbctl", "fdbcli"}
 C_FAMILY_SUFFIXES = {".h", ".hpp", ".c", ".cc", ".cpp", ".inc"}

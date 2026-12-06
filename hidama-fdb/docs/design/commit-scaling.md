@@ -39,7 +39,7 @@ prediction + the relay/transport, and no durable commit rides the WAN. So:
 > actually scales with players is the committer / zone-sim tier (M2), which this model does **not** size.
 > Calibrating `mu*` against a saturation run is the open task — spike 5013 step C4.
 
-## Measured whack-a-mole (spike 5012, real Fly 6PN, MMO VR-player load, 600 committers)
+## Measured whack-a-mole (spike 5012, the hosting provider's private network, MMO VR-player load, 600 committers)
 | commit path | commits/s | p99 |
 |---|---|---|
 | cp=1 res=1 log=1 | 796 | 9,109 ms |
@@ -121,7 +121,7 @@ nothing at these rates. (Confirms Maebbie's scale-down: ~4× better $/throughput
 ## Terminology (aligned with FoundationDB)
 - **zone** — one **world instance** (social-VR), ~83 players. (Distinct from FDB's `locality_zoneid`
   fault domain.)
-- **datacenter** (= **region**) — the deployment unit (an FDB datacenter / a Fly region, e.g. `iad`).
+- **datacenter** (= **region**) — the deployment unit (an FDB datacenter / a hosting region, e.g. `iad`).
   The game runs in **one datacenter = one logical database**.
 - **FDB key-range** — FDB's internal, auto-managed key-range (FDB's own term). Not a datacenter, and
   invisible to the game.
@@ -150,7 +150,7 @@ cluster, bounded by its **single sequencer's version rate**.
 | players per store-$/hr | ~21K–42K |
 | $/hr/zone | ~$0.0025–0.005 |
 
-Prices use real Fly rates (iad, USD): performance-4x **$0.1833/hr** (8 GB incl.), performance-8x
+Prices use the hosting provider's real rates (iad, USD): performance-4x **$0.1833/hr** (8 GB incl.), performance-8x
 **$0.3667/hr** (16 GB), performance-16x **$0.7334/hr** (32 GB), shared-cpu-4x **$0.0122/hr** (1 GB
 incl.); extra RAM **+$6/GB-mo** (≈$0.0082/GB-hr); volumes $0.15/GB-mo; 6PN/IPv6 free, same-region
 transfer free. The $/hr/datacenter above assumes performance-8x FDB nodes; a 13-node cluster is ~$4.77/hr.

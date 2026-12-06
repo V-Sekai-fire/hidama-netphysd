@@ -17,7 +17,8 @@ import sys
 from pathlib import Path
 
 # Every file in this repository is a netphys source, except the planted lines of this gate.
-SCANNED_PATHS = [".", ":(exclude)scripts/check_netphys_vendor_names.py"]
+# hidama-fdb/spike/ is the archived repository's frozen spikes and logbook: history, kept as written.
+SCANNED_PATHS = [".", ":(exclude)scripts/check_netphys_vendor_names.py", ":(exclude)hidama-fdb/spike/"]
 NOT_OURS = ":(exclude,glob)**/thirdparty/**"
 
 # The vendor's domains, its command-line tool, its environment variables, its UDP service host and its
