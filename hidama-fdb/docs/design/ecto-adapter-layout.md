@@ -24,8 +24,10 @@ Conference on Database Theory (ICDT 2012)*, pp. 114–126, doi:10.1145/2274576.2
 A schema is split into one relation per column only when ETNF requires it, which it does not for a
 table in BCNF whose keys are all simple keys. So:
 
-- **One relation per table.** Its `schema` row names it after the table (`prefix.table` with a
-  prefix). Its key columns are the primary key.
+- **A base relation per table.** Its `schema` row names it after the table (`prefix.table` with a
+  prefix). Its key columns are the primary key, and its value columns are the `null: false` columns.
+- **A relation per nullable column**, named `table/column`, keyed by the table's key, with the
+  column as its one value column. Splitting off a column that depends only on the key keeps ETNF.
 - **A table with no primary key** gets a hidden integer key column `_row`, allocated by the server.
   An SQL table without a key is a bag; a relation is a set, and the hidden key keeps duplicate rows
   apart.
@@ -33,21 +35,29 @@ table in BCNF whose keys are all simple keys. So:
   that dependency. Ecto migrations do not declare such dependencies, so the adapter takes each table
   as one relation; the `weft_fdb` migration checks the 25 schemas of contract-zone-backend by hand.
 
-## Nil without NULL
+## Nil is an absent row (owner decision, 2026-12-06)
 
-There are no NULLs. ETNF constrains dependencies between columns, not the values a column can hold,
-so it permits an optional column to stay in the row. A non-key column is an **option**: the nested
-tuple `()` when the value is absent, `(v)` when it is `v`. That is a value of an option type, not a
-NULL, and not a sentinel taken from `v`'s own domain, so no decomposition is needed for optional
-columns. `where: is_nil(p.title)` unifies the column with `()`.
+There are no NULLs and no sentinels. A row of a nullable column's relation exists exactly when the
+column has a value, so nil is the absence of that row, as `RelationalStore.lean` says for every
+relation: "an absent attribute is a missing satellite row, never a null or a sentinel". The
+`null: false` columns always have a value, so they stay together in the base relation, bare, in their
+own tuple family.
 
-For the owner: `RelationalStore.lean` says "an absent attribute is a missing satellite row, never a
-null or a sentinel", written for the platform's lease relation. The option column follows the ETNF
-decision instead; the two should be reconciled in that sentence.
-
-In version 1 every non-key column is an option, and its catalog family is nested (`0x05`), because the
-catalog does not record a migration's `null: false` yet. The constraints slice stores `null: false`
-columns bare, in their own family.
+- **Insert** asserts the base row and one row in each nullable column's relation that has a value,
+  in one commit.
+- **Update** asserts the base row, asserts each nullable column that has a value and retracts each
+  that is nil, in one commit.
+- **Delete** retracts the base row and the key from every nullable column's relation, in one commit.
+- **Read.** A nullable column `c` reads as `disj` of `("relation", t/c, key, (x))` and
+  `("not", ("fresh", 1, ("relation", t/c, key, (y))))`. When the column has no row, `x` stays unbound
+  and reifies as a variable, which the adapter reads as nil.
+- `where: is_nil(p.c)` is only the `not` branch; `where: p.c == ^v` is only the relation goal with
+  `x` bound to `v`.
+- **Optimistic checks.** The `some` check of an update or delete names the base row and, per nullable
+  column, either its row or the `not` of one, so a column set or cleared in between is a conflict.
+- A nil in a `null: false` column is refused before anything is sent.
+- **Catalog.** One commit creates a table's base relation and its nullable columns' relations. The
+  adapter finds them all with one catalog query over the names from `table` up to `table0`.
 
 ## Types
 
@@ -71,9 +81,9 @@ Times are integers, so their tuple order is their time order.
 
 | Ecto | Goal |
 |------|------|
-| `from p in Post` | `("relation", posts, keys, values)` with one variable per column |
-| `where: p.f == ^v`, `and` | `==` of the column's variable with the value (an option `(v)` for a non-key column) before the relation goal, so a bound key is a point read |
-| `where: is_nil(p.f)` | `==` with `()` |
+| `from p in Post` | `("relation", posts, keys, values)` and, per nullable column, the `disj` above, one variable per column |
+| `where: p.f == ^v`, `and` | `==` of the column's variable with the value before the relation goal, so a bound key is a point read |
+| `where: is_nil(p.f)` | the `not` over the column's relation |
 | `or` | `disj` |
 | `join` | a variable shared by two relation goals |
 | `select` | the projection |
