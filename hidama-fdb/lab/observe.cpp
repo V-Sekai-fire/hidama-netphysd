@@ -152,9 +152,9 @@ int main(int argc, char** argv) {
 		fdb_error_t error = 0;
 		for (Island& island : islands) {
 			std::string lease, tick, digest;
-			error = getValue(txn, netphys::keys::authKey(netphys::keys::LEASE_TAG, island.zone, 0), lease);
+			error = getValue(txn, netphys::keys::leaseKey(island.zone), lease);
 			if (!error) {
-				error = getValue(txn, netphys::keys::authKey(netphys::keys::LEASE_STATE_TAG, island.zone, 0), tick);
+				error = getValue(txn, netphys::keys::leaseStateKey(island.zone), tick);
 			}
 			if (!error) {
 				error = getValue(txn, netphys::keys::authKey(DIGEST_TAG, island.zone, 0), digest);
