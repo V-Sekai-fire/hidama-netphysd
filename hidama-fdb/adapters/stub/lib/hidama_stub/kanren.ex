@@ -1,6 +1,6 @@
 defmodule HidamaStub.Kanren do
   @moduledoc """
-  A small microKanren (Hemann and Friedman 2013) over the stub's in-memory store. TEST DOUBLE ONLY:
+  A small microKanren (Hemann and Friedman 2013) with tabling over the stub's store. TEST DOUBLE ONLY:
   the kernel of record is V-Sekai-fire/hidama-netphysd#57's.
 
   Internal terms are `{:atom, element}`, `{:var, id}` and `{:pair, car, cdr}`. A stream is `[]`, a
@@ -110,6 +110,9 @@ defmodule HidamaStub.Kanren do
   def run(environment, variables, goal) do
     levels = Enum.to_list(0..(variables - 1)//1)
     state = {%{}, variables}
+    Process.delete(:hidama_stub_tables)
+    Process.delete(:hidama_stub_stratum)
+    Process.delete(:hidama_stub_leading)
     evaluate(goal, levels, environment).(state)
   end
 
@@ -121,9 +124,6 @@ defmodule HidamaStub.Kanren do
 
   def take(environment, stream, count) do
     case stream do
-      [] ->
-        {:ok, [], []}
-
       {:error, reason} ->
         {:error, reason}
 
@@ -188,40 +188,29 @@ defmodule HidamaStub.Kanren do
     fn state -> mplus(first_goal.(state), rest_goal.(state)) end
   end
 
-  @doc "A stored rule row as a clause goal over the call's arguments."
-  def clause_goal({[_relation, _clause], [variables, head, body]}, arguments) do
-    {:ok, head_terms} = parse_terms(head, variables)
-    {:ok, body_goal} = parse_goal(body, variables, fn _relation -> :ok end)
-    {:clause, variables, head_terms, arguments, body_goal}
-  end
-
-  @doc "Whether a rule row's value `(variables, head, body)` parses at depth `variables`."
-  def valid_rule?([variables, head, body]) when :erlang.is_integer(variables) and variables >= 0,
-    do: match?({:ok, _terms}, parse_terms(head, variables)) and match?({:ok, _goal}, parse_goal(body, variables, fn _relation -> :ok end))
-
-  def valid_rule?(_value), do: false
-
   defp evaluate({:relation, id, keys, values}, levels, environment) do
     fn {substitution, counter} ->
       fn ->
-        key_terms = Enum.map(keys, &walk(resolve(&1, levels), substitution))
-        value_terms = Enum.map(values, &walk(resolve(&1, levels), substitution))
-        prefix = ground_prefix(key_terms)
-        rows = Store.read_prefix(environment, id, prefix)
+        arguments = Enum.map(keys ++ values, &walk_deep(resolve(&1, levels), substitution))
 
-        facts =
-          Enum.flat_map(rows, fn {row_keys, row_values} ->
-            with true <- length(row_keys) == length(key_terms) and length(row_values) == length(value_terms),
-                 {:ok, extended} <- unify_all(key_terms ++ value_terms, Enum.map(row_keys ++ row_values, &{:atom, &1}), substitution) do
-              [{extended, counter}]
-            else
-              _no_match -> []
+        case Store.read_prefix(environment, @rule_relation, [id]) do
+          [] ->
+            facts(environment, id, length(keys), arguments, substitution, counter)
+
+          _clauses ->
+            case tabled_answers(environment, id, length(keys), arguments) do
+              {:ok, answers} ->
+                Enum.flat_map(answers, fn answer ->
+                  case unify_all(arguments, answer, substitution) do
+                    {:ok, extended} -> [{extended, counter}]
+                    :fail -> []
+                  end
+                end)
+
+              {:error, reason} ->
+                {:error, reason}
             end
-          end)
-
-        # Facts first, then each clause of the relation's rules, interleaved.
-        clauses = Enum.map(Store.read_prefix(environment, @rule_relation, [id]), &clause_goal(&1, key_terms ++ value_terms))
-        mplus(facts, evaluate({:disj, clauses}, [], environment).({substitution, counter}))
+        end
       end
     end
   end
@@ -238,7 +227,7 @@ defmodule HidamaStub.Kanren do
     fn {substitution, counter} ->
       inner_levels = levels ++ Enum.to_list(counter..(counter + count - 1)//1)
 
-      case take(environment, evaluate(body, inner_levels, environment).({substitution, counter + count}), :all) do
+      case in_stratum(fn -> take(environment, evaluate(body, inner_levels, environment).({substitution, counter + count}), :all) end) do
         {:ok, answers, _rest} ->
           items = Enum.map(answers, fn {answer_substitution, _counter} -> walk_deep(resolve(template, inner_levels), answer_substitution) end)
           collected = Enum.reduce(Enum.reverse(items), {:atom, []}, fn item, tail -> {:pair, item, tail} end)
@@ -259,7 +248,7 @@ defmodule HidamaStub.Kanren do
     body_goal = evaluate(body, levels, environment)
 
     fn state ->
-      case take(environment, body_goal.(state), 1) do
+      case in_stratum(fn -> take(environment, body_goal.(state), 1) end) do
         {:ok, [], _rest} -> [state]
         {:ok, [_answer], _rest} -> []
         {:error, reason} -> {:error, reason}
@@ -281,6 +270,189 @@ defmodule HidamaStub.Kanren do
       end
     end
   end
+
+  @doc "A stored rule row as a clause goal over the call's arguments."
+  def clause_goal({[_relation, _clause], [variables, head, body]}, arguments) do
+    {:ok, head_terms} = parse_terms(head, variables)
+    {:ok, body_goal} = parse_goal(body, variables, fn _relation -> :ok end)
+    {:clause, variables, head_terms, arguments, body_goal}
+  end
+
+  @doc "Whether a rule row's value `(variables, head, body)` parses at depth `variables`."
+  def valid_rule?([variables, head, body]) when :erlang.is_integer(variables) and variables >= 0,
+    do: match?({:ok, _terms}, parse_terms(head, variables)) and match?({:ok, _goal}, parse_goal(body, variables, fn _relation -> :ok end))
+
+  def valid_rule?(_value), do: false
+
+  # The stored rows of `id` that unify with the arguments, in key order.
+  defp facts(environment, id, key_count, arguments, substitution, counter) do
+    {key_terms, value_terms} = Enum.split(arguments, key_count)
+    rows = Store.read_prefix(environment, id, ground_prefix(Enum.map(key_terms, &walk(&1, substitution))))
+
+    Enum.flat_map(rows, fn {row_keys, row_values} ->
+      with true <- length(row_keys) == length(key_terms) and length(row_values) == length(value_terms),
+           {:ok, extended} <- unify_all(arguments, Enum.map(row_keys ++ row_values, &{:atom, &1}), substitution) do
+        [{extended, counter}]
+      else
+        _no_match -> []
+      end
+    end)
+  end
+
+  # One pass over a relation's facts and clauses, with no table: what saturation repeats.
+  defp derivations(environment, id, key_count, arguments, substitution, counter) do
+    clauses = Enum.map(Store.read_prefix(environment, @rule_relation, [id]), &clause_goal(&1, arguments))
+    mplus(facts(environment, id, key_count, arguments, substitution, counter), evaluate({:disj, clauses}, [], environment).({substitution, counter}))
+  end
+
+  ## Tabling (ecto-wire-v1.md, "Tabling"). The tables live for one evaluation, in this process.
+
+  defp tabled_answers(environment, id, key_count, arguments) do
+    {wire, _names} = Enum.map_reduce(arguments, %{}, &to_wire/2)
+    variant = {id, Hidama.Tuple.pack!(wire)}
+    stratum = Process.get(:hidama_stub_stratum, 0)
+
+    case Map.fetch(tables(), variant) do
+      {:ok, %{status: :complete} = entry} ->
+        {:ok, ordered(entry)}
+
+      {:ok, %{stratum: ^stratum} = entry} ->
+        {:ok, ordered(entry)}
+
+      {:ok, _in_progress_outside} ->
+        {:error, :unstratified}
+
+      :error ->
+        put_entry(variant, %{status: :in_progress, stratum: stratum, id: id, key_count: key_count, wire: wire, answers: %{}})
+        lead(environment, variant, stratum)
+    end
+  end
+
+  # The first call of a variant in a stratum saturates the stratum; later calls read the tables.
+  defp lead(environment, variant, stratum) do
+    leading = Process.get(:hidama_stub_leading, MapSet.new())
+
+    case MapSet.member?(leading, stratum) do
+      true ->
+        {:ok, []}
+
+      false ->
+        Process.put(:hidama_stub_leading, MapSet.put(leading, stratum))
+        result = saturate(environment, stratum)
+        Process.put(:hidama_stub_leading, MapSet.delete(Process.get(:hidama_stub_leading), stratum))
+
+        case result do
+          :ok ->
+            {:ok, ordered(Map.fetch!(tables(), variant))}
+
+          {:error, reason} ->
+            Process.put(:hidama_stub_tables, Map.reject(tables(), fn {_variant, entry} -> in_progress?(entry, stratum) end))
+            {:error, reason}
+        end
+    end
+  end
+
+  defp saturate(environment, stratum) do
+    before = sizes(stratum)
+
+    result =
+      Enum.reduce_while(Enum.sort(Map.keys(before)), :ok, fn variant, :ok ->
+        case derive(environment, variant) do
+          :ok -> {:cont, :ok}
+          error -> {:halt, error}
+        end
+      end)
+
+    case {result, sizes(stratum)} do
+      {:ok, ^before} ->
+        completed = Map.new(tables(), fn {variant, entry} -> {variant, complete(entry, stratum)} end)
+        Process.put(:hidama_stub_tables, completed)
+        :ok
+
+      {:ok, _grown} ->
+        saturate(environment, stratum)
+
+      {error, _sizes} ->
+        error
+    end
+  end
+
+  defp derive(environment, variant) do
+    entry = Map.fetch!(tables(), variant)
+    {terms, count} = from_wire(entry.wire)
+    stream = derivations(environment, entry.id, entry.key_count, terms, %{}, count)
+
+    with {:ok, states} <- take_all(environment, stream),
+         {:ok, found} <- ground_answers(states, terms) do
+      put_entry(variant, %{Map.fetch!(tables(), variant) | answers: Map.merge(Map.fetch!(tables(), variant).answers, found)})
+      :ok
+    end
+  end
+
+  defp take_all(environment, stream) do
+    with {:ok, states, _rest} <- take(environment, stream, :all), do: {:ok, states}
+  end
+
+  defp ground_answers(states, terms) do
+    Enum.reduce_while(states, {:ok, %{}}, fn {substitution, _counter}, {:ok, found} ->
+      answer = Enum.map(terms, &walk_deep(&1, substitution))
+
+      case Enum.all?(answer, &ground?/1) do
+        true ->
+          {wire, _names} = Enum.map_reduce(answer, %{}, &to_wire/2)
+          {:cont, {:ok, Map.put(found, Hidama.Tuple.pack!(wire), answer)}}
+
+        false ->
+          {:halt, {:error, :instantiation}}
+      end
+    end)
+  end
+
+  defp ground?({:atom, _element}), do: true
+  defp ground?({:pair, car, cdr}), do: ground?(car) and ground?(cdr)
+  defp ground?({:var, _id}), do: false
+
+  defp tables, do: Process.get(:hidama_stub_tables, %{})
+  defp put_entry(variant, entry), do: Process.put(:hidama_stub_tables, Map.put(tables(), variant, entry))
+
+  defp in_progress?(%{status: :in_progress, stratum: stratum}, stratum), do: true
+  defp in_progress?(_entry, _stratum), do: false
+
+  defp complete(entry, stratum) do
+    case in_progress?(entry, stratum) do
+      true -> %{entry | status: :complete}
+      false -> entry
+    end
+  end
+
+  defp sizes(stratum) do
+    for {variant, entry} <- tables(), in_progress?(entry, stratum), into: %{}, do: {variant, map_size(entry.answers)}
+  end
+
+  # Tuple order of the packed argument tuple: pinned, whatever the derivation order.
+  defp ordered(entry), do: entry.answers |> Enum.sort() |> Enum.map(fn {_packed, answer} -> answer end)
+
+  # The body of a not or a collect needs complete answers, so it is a stratum of its own.
+  defp in_stratum(evaluation) do
+    stratum = Process.get(:hidama_stub_stratum, 0)
+    Process.put(:hidama_stub_stratum, stratum + 1)
+    result = evaluation.()
+    Process.put(:hidama_stub_stratum, stratum)
+    result
+  end
+
+  defp from_wire(wire_terms) do
+    terms = Enum.map(wire_terms, &term_of_wire/1)
+    {terms, wire_terms |> Enum.map(&highest_variable/1) |> Enum.max(fn -> -1 end) |> Kernel.+(1)}
+  end
+
+  defp term_of_wire([0, element]), do: {:atom, element}
+  defp term_of_wire([1, index]), do: {:var, index}
+  defp term_of_wire([2, car, cdr]), do: {:pair, term_of_wire(car), term_of_wire(cdr)}
+
+  defp highest_variable([1, index]), do: index
+  defp highest_variable([2, car, cdr]), do: max(highest_variable(car), highest_variable(cdr))
+  defp highest_variable(_atom), do: -1
 
   defp compare_atoms("<", left, right), do: left < right
   defp compare_atoms("<=", left, right), do: left <= right
