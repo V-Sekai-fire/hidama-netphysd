@@ -15,7 +15,8 @@ set(island_tools
     route_differential
     ghost_differential
     ghost_replay_proof
-    throw_across_proof)
+    throw_across_proof
+    use_differential)
 
 if(NOT TARGET hidama::island)
   add_library(hidama_island INTERFACE)
