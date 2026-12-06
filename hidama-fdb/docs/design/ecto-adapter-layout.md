@@ -84,3 +84,19 @@ Times are integers, so their tuple order is their time order.
 
 Slice 1 (insert, get, update, delete) uses the first three rows. Each later slice adds rows and
 raises the parity ratchet.
+
+## Migrations (slice 1)
+
+The minimal path that lets `Ecto.Migrator` run, and no more:
+
+- `create table` and `create_if_not_exists table` commit the table's `schema` row, guarded by a
+  `none` check on its name, with an `allocate` for its relation id. A second `create` of the same name
+  fails with "relation already exists".
+- `create index` is accepted and does nothing: a relation goal already reads in key order, and a
+  secondary index is a later slice (an index relation kept by the same commit).
+- `schema_migrations` is an ordinary table, so `Ecto.Migrator` records versions through the same
+  insert and query paths.
+- There are no DDL transactions (`supports_ddl_transaction?` is false), and `lock_for_migrations` runs
+  the migration without a lock, since the stub serializes commits.
+- Every other DDL command (`alter`, `drop`, `rename`, constraints) raises, naming the command. They
+  come in later slices, each with the parity tests it makes pass.
