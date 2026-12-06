@@ -121,9 +121,6 @@ defmodule HidamaStub.Kanren do
 
   def take(environment, stream, count) do
     case stream do
-      [] ->
-        {:ok, [], []}
-
       {:error, reason} ->
         {:error, reason}
 
