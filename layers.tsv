@@ -10,6 +10,7 @@ path	owner
 .github/workflows/hidama-fdb-ci.yml	server
 .github/workflows/hidama-fdb-flakehub-publish.yml	server
 .github/workflows/netphys.yml	server
+.github/workflows/netphysd-release.yml	server
 .github/workflows/reuse.yml	server
 .gitignore	server
 AGENTS.md	server
