@@ -93,12 +93,11 @@ def scan : Element := relation greeting [var 0] [var 1]
 def scanQuery (options : List Element) : List Element := query space 2 scan [var 0, var 1] options
 
 def ruleRelation : Int := -1
-def direct : Int := 1
 def subgroup : Int := 2
 def grant : Int := 3
 def member : Int := 4
-def reach : Int := 5
 def canRead : Int := 6
+def lonely : Int := 7
 
 def schemaRow (id : Int) (name : String) (keys values : List Element) : Element :=
   assert 0 [number id, number 0] [atom (text name), atom (tuple keys), atom (tuple values)]
@@ -111,18 +110,19 @@ def pairColumns (first second : String) (secondFamily : TypeFamily) : List Eleme
   [column first .integer, column second secondFamily]
 
 def rebacSchemas : List Element := [
-  schemaRow direct "direct" (pairColumns "user" "group" .integer) [],
   schemaRow subgroup "subgroup" (pairColumns "group" "parent" .integer) [],
   schemaRow grant "grant" (pairColumns "group" "object" .string) [],
   schemaRow member "member" (pairColumns "user" "group" .integer) [],
-  schemaRow reach "reach" (pairColumns "group" "ancestor" .integer) [],
-  schemaRow canRead "can_read" (pairColumns "user" "object" .string) []
+  schemaRow canRead "can_read" (pairColumns "user" "object" .string) [],
+  schemaRow lonely "lonely" [column "group" .integer] []
 ]
 
+/-- Spike 5021's fixture: a direct membership, and a subgroup graph with a cycle 10 → 20 → 30 → 10. -/
 def rebacFacts : List Element := [
-  assert direct [number 1, number 10] [],
+  assert member [number 1, number 10] [],
   assert subgroup [number 10, number 20] [],
   assert subgroup [number 20, number 30] [],
+  assert subgroup [number 30, number 10] [],
   assert grant [number 10, atom (text "memo")] [],
   assert grant [number 30, atom (text "doc")] []
 ]
@@ -130,13 +130,12 @@ def rebacFacts : List Element := [
 def ruleRow (id : Int) (clause variables : Nat) (head : List Element) (body : Element) : Element :=
   assert ruleRelation [number id, number clause] [atom (int variables), atom (tuple head), atom body]
 
-/-- Right recursion over acyclic facts, so every search is finite. -/
+/-- Spike 5021's rules as written: `member` is left-recursive, and terminates only by tabling. -/
 def rebacRules : List Element := [
-  ruleRow member 0 2 [var 0, var 1] (relation direct [var 0, var 1] []),
-  ruleRow member 1 3 [var 0, var 1] (conj [relation direct [var 0, var 2] [], relation reach [var 2, var 1] []]),
-  ruleRow reach 0 2 [var 0, var 1] (relation subgroup [var 0, var 1] []),
-  ruleRow reach 1 3 [var 0, var 1] (conj [relation subgroup [var 0, var 2] [], relation reach [var 2, var 1] []]),
-  ruleRow canRead 0 3 [var 0, var 1] (conj [relation member [var 0, var 2] [], relation grant [var 2, var 1] []])
+  ruleRow member 0 3 [var 0, var 1] (conj [relation member [var 0, var 2] [], relation subgroup [var 2, var 1] []]),
+  ruleRow canRead 0 3 [var 0, var 1] (conj [relation member [var 0, var 2] [], relation grant [var 2, var 1] []]),
+  -- Recursion through negation: no stratum can hold it.
+  ruleRow lonely 0 2 [var 0] (conj [relation subgroup [var 0, var 1] [], negation (relation lonely [var 1] [])])
 ]
 
 
@@ -230,14 +229,21 @@ def steps : List Step := [
     (commit 0 0 [] [] [ruleSchema]) [committed 1 []],
   .exchange "facts and rules in one commit: member and can_read over direct, subgroup and grant"
     (commit space 0 [] [] (rebacSchemas ++ rebacFacts ++ rebacRules)) [committed 2 []],
-  .exchange "a recursive rule: member reaches every ancestor group"
+  .exchange "left recursion over a cyclic graph terminates by tabling: member reaches every group once"
     (query space 1 (relation member [number 1, var 0] []) [var 0] [])
     [answers [[number 10], [number 20], [number 30]], done 2],
-  .exchange "a rule over a rule: can_read joins member and grant on a shared variable"
+  .exchange "a tabled call answers in tuple order of its arguments: can_read joins member and grant"
     (query space 1 (relation canRead [number 1, var 0] []) [var 0] [])
-    [answers [[atom (text "memo")], [atom (text "doc")]], done 2],
+    [answers [[atom (text "doc")], [atom (text "memo")]], done 2],
+  .exchange "a call variant with both arguments free saturates the whole relation"
+    (query space 2 (relation member [var 0, var 1] []) [var 0, var 1] [])
+    [answers [[number 1, number 10], [number 1, number 20], [number 1, number 30]], done 2],
+  .exchange "the deny verdict: a user in no group reads nothing"
+    (query space 1 (relation canRead [number 2, var 0] []) [var 0] []) [done 2],
+  .exchange "recursion through negation is refused, not looped"
+    (query space 1 (relation lonely [var 0] []) [var 0] []) [error "unstratified" []],
   .exchange "a clause whose body uses a variable beyond its count is refused"
-    (commit space 0 [] [] [ruleRow member 2 1 [var 0, var 0] (relation direct [var 0, var 1] [])])
+    (commit space 0 [] [] [ruleRow member 2 1 [var 0, var 0] (relation subgroup [var 0, var 1] [])])
     [error "nonconforming" [int (-1)]]
 ]
 
