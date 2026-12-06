@@ -198,7 +198,7 @@ socket cannot. In production the same layer deploys on its own as a stateless cl
 cluster.
 
 The hexagonal spec is retained as a formal model. FoundationDB is presumed correct for its own
-consensus, so the port-level SimStorage idea is dropped in favor of the real simulator. A Fly.io
+consensus, so the port-level SimStorage idea is dropped in favor of the real simulator. A hosted
 deploy exercises hidama's crash-fault behavior across stateless instances. The Elixir Ecto adapter
 is retained as the integration surface.
 
@@ -414,7 +414,7 @@ Open design questions:
 
 - Transport: either add QUIC and HTTP/3 to Flow's transport in the fork, so the RPC is inside the
   simulation, or keep an external transport outside it. The failover workload is driven through
-  in-sim Flow request streams, and the external QUIC path is tested separately through the Fly.io
+  in-sim Flow request streams, and the external QUIC path is tested separately through the hosted
   crash-fault deploy.
 - Windows cross-build: a Flow layer cross-built through llvm-mingw is not yet proven.
 - The Nix flake builds FoundationDB and Flow from the fork and produces `.#libfdb_c`. 8.0 removes the
@@ -464,6 +464,6 @@ hand-over, the cross-cluster transfer, and a content-addressed asset store on ET
 2. The fdbserver HTTP/3 data plane ([spike 5018](../spike/5018-fdbserver-quic-dataplane/README.md)): the
    authority request path and static-asset GET serving behind the sans-io fz_quic core, BUGGIFY-gated.
    The real-socket transport is in place (`FlowQuicUdp`: fz_quic over Net2/Sim2 `IUDPSocket`).
-3. The Fly crash-fault deploy, and the 400K-commits/s measurement on a tuned multi-proxy cluster.
+3. The hosted crash-fault deploy, and the 400K-commits/s measurement on a tuned multi-proxy cluster.
 
 Build and run steps: [`building.md`](building.md).

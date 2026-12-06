@@ -103,7 +103,7 @@ security-core notes.
 
 Production FDB cluster (hidama engine subspace + OpenBao storage subspace on one cluster), OpenBao,
 the Elixir edge/control-plane, the `fdbserver` HTTP/3 data plane, the XDP steerer, the CI pipeline,
-and the static-site hosting/CDN. **Subservice organizations** (carve-out or inclusive): Fly.io
+and the static-site hosting/CDN. **Subservice organizations** (carve-out or inclusive): the compute hosting provider
 (compute), the object store if managed (Tigris / Cloudflare R2), the OIDC identity providers
 (Discord/Google/GitHub), Cloudflare (Turnstile / CDN). Each needs its own vendor assessment (CC9.2).
 
@@ -232,7 +232,7 @@ Format per criterion: **(a)** what it requires · **(b)** what the architecture 
 - **(c) Gap.** Almost all of it is *designed, not operating*: no deployed MFA enforcement, no
   joiner/mover/leaver process or access-review record (CC6.2/6.3), FDB encryption-at-rest is
   asserted not configured/verified, no boundary monitoring/IDS or endpoint anti-malware (CC6.6/6.8),
-  no documented data-disposal (CC6.5), physical access is inherited from Fly.io and must be
+  no documented data-disposal (CC6.5), physical access is inherited from the hosting provider and must be
   carved out (CC6.4). The macaroon HMAC is a non-cryptographic stand-in in the Lean spec today.
 - **(d)/(e)** See §4 for CC6.1–CC6.8 row by row.
 
@@ -272,7 +272,7 @@ Format per criterion: **(a)** what it requires · **(b)** what the architecture 
 - **(c) Gap.** No written change-management **policy** that ties the tooling together; test evidence
   and approval are implicit in PRs rather than recorded as a checklist; no defined emergency-change
   procedure; no separation between who develops and who deploys to production (segregation of duties
-  in deploy); infrastructure change (Fly config, Bao policy, FDB config) is not clearly inside the
+  in deploy); infrastructure change (hosting config, Bao policy, FDB config) is not clearly inside the
   same gated flow as code.
 - **(d) Control.** Write the change-management policy referencing the existing PR/CI/approvals flow;
   require a test + review + approval record on every production change (extend `approvals.yml`
@@ -290,7 +290,7 @@ Format per criterion: **(a)** what it requires · **(b)** what the architecture 
   static public site survives an engine outage (build-time data, stale-but-serving); FDB continuous
   backup/restore (the S3 deep-history path) is the DR substrate; strict-serializable commits and
   deterministic replay bound data-corruption risk.
-- **(b) Provides (CC9.2).** Plan B already enumerates the subprocessor set (Fly.io, Discord/GitHub/
+- **(b) Provides (CC9.2).** Plan B already enumerates the subprocessor set (the hosting provider, Discord/GitHub/
   Google OAuth, Cloudflare Turnstile, the object store, Overte/Basis) with the data each touches —
   this is the start of a vendor register.
 - **(c) Gap.** CC9.1: no tested DR runbook, no RTO/RPO targets, no BCP, insurance not considered.
@@ -317,8 +317,8 @@ crypto/auth core** (OpenBao Transit + PKI + OIDC/TOTP) rather than anything hand
 | **CC6.1** | Inventory/classify assets; restrict logical access via access-control software/architecture; encrypt data at rest; protect keys. | REBAC relations as the access-control architecture; OpenBao Transit holds keys (never leave Bao) + PKI; FDB encryption-at-rest intent; the engine depends only on the FDB-shaped `Storage` port (clean isolation). | **PART/DSGN** | FDB encryption-at-rest is asserted, not configured or verified; no asset inventory/classification. → Configure + verify FDB at-rest encryption with Bao-managed keys; produce an asset inventory with data-classification. | Encryption config + key-management procedure (Bao); asset inventory with classification; a demo that access is denied without a valid capability. |
 | **CC6.2** | Register and authorize credentials before access; remove when no longer needed; review periodically. | OIDC federates identity (Discord/Google/GitHub); capabilities are TTL'd macaroons minted from a REBAC check, so grants **expire by construction**; accounts are engine relations. | **DSGN** | No joiner/mover/leaver process; no periodic access review; no deprovisioning record. → Define provisioning/deprovisioning workflow; schedule quarterly access reviews. | Access-review records (who reviewed, when, what changed); a sample provisioning + deprovisioning ticket; TTL/expiry policy for capabilities. |
 | **CC6.3** | Role-based, owner-approved access; segregation of incompatible duties; periodic review of roles/rules. | REBAC `IS_MEMBER_OF` + `role_grants` + `DELEGATED_TO` (roles/delegation as relations); per-customer scopes; the **Lean-proven `check`** is the authorization oracle and the runtime is verified against it; console = broad scopes, portal = own-data scopes. | **DSGN (strong)** | Roles/rules not yet enumerated for production; no periodic role review; segregation-of-duties for staff/admin not defined. → Enumerate production roles; schedule role reviews; document SoD for ops. | The role catalog; role-review records; the Lean `check` soundness theorem as design evidence; a test showing a customer scope cannot read another customer's data. |
-| **CC6.4** | Authorize/remove/review **physical** access to facilities. | No owned facilities — compute is Fly.io; the object store is self-hosted or managed. | **DSGN (carve-out)** | Physical security is the provider's; must be carved out to Fly.io's own SOC 2 / ISO report. → Obtain and file Fly.io's (and any managed store's) attestation; document the carve-out. | Fly.io SOC 2 / ISO report on file; the carve-out statement in the system description; any staff-workstation physical policy. |
-| **CC6.5** | Render data unreadable before disposing of physical assets. | Cloud/ephemeral infra; OpenBao unseal via Fly KMS means a destroyed volume is cryptographically inert; Bao Transit keys gate readability. | **DSGN** | No written media-disposal/crypto-erase procedure; depends on provider for physical media. → Document crypto-erase + key-destruction as the disposal control; inherit provider media destruction. | Data-disposal procedure; key-destruction records; provider media-destruction attestation. |
+| **CC6.4** | Authorize/remove/review **physical** access to facilities. | No owned facilities — compute is a hosting provider; the object store is self-hosted or managed. | **DSGN (carve-out)** | Physical security is the provider's; must be carved out to the hosting provider's own SOC 2 / ISO report. → Obtain and file the hosting provider's (and any managed store's) attestation; document the carve-out. | The hosting provider's SOC 2 / ISO report on file; the carve-out statement in the system description; any staff-workstation physical policy. |
+| **CC6.5** | Render data unreadable before disposing of physical assets. | Cloud/ephemeral infra; OpenBao unseal via the hosting provider's KMS means a destroyed volume is cryptographically inert; Bao Transit keys gate readability. | **DSGN** | No written media-disposal/crypto-erase procedure; depends on provider for physical media. → Document crypto-erase + key-destruction as the disposal control; inherit provider media destruction. | Data-disposal procedure; key-destruction records; provider media-destruction attestation. |
 | **CC6.6** | Protect external boundaries: restrict channels, protect credentials crossing the boundary, **require additional authentication from outside**, monitored boundary defenses. | Terminator model (public-CA gateway vs private-CA pinned `fdbserver`; XDP steerer never decrypts); **MFA** via TOTP/passkeys (WebAuthn) for external access; OIDC SSO; console behind VPN/SSO/IP-allowlist; mTLS + client-cert allowlisting on the authoritative path. | **DSGN (strong) / PART** | MFA not enforced in a deployed system; no boundary monitoring / IDS / WAF; VPN/allowlist for the console not stood up. → Enforce MFA; deploy boundary monitoring/alerting; stand up the console VPN/SSO/IP-allowlist. | MFA-enforcement config + a sample challenge; firewall/allowlist rules; IDS/boundary-alert config + sample events; the console network-isolation proof (unreachable from public internet). |
 | **CC6.7** | Encrypt data in transit; protect removable media / endpoints. | TLS 1.3 everywhere (QUIC/HTTP-3); end-to-end to the owning `fdbserver`; intra-cluster mTLS; private-CA pinning; presigned-URL uploads over TLS. | **DSGN/PART** | TLS is designed/partly running but not verified end-to-end in production; no endpoint/removable-media policy for staff devices. → Verify TLS config (versions, ciphers, HSTS) in production; write an endpoint policy. | TLS scan/config report; cert inventory + rotation evidence (Bao PKI); endpoint policy. |
 | **CC6.8** | Prevent/detect unauthorized and malicious software. | Node-free runtime (smaller attack surface); build-time-only Node; Nix-reproducible builds; BUGGIFY-gated determinism rejects non-deterministic (tampered) authority code; signed/pinned dependencies via the flake. | **DSGN/PART** | No runtime integrity monitoring, no dependency-vulnerability scanning, no endpoint anti-malware. → Add dependency/SCA scanning to CI; file-integrity/runtime monitoring on hosts; document the reproducible-build integrity story as the control. | SCA/vuln-scan reports; reproducible-build attestation; integrity-monitoring config; the pinned-flake lockfile as evidence of controlled software provenance. |
@@ -424,7 +424,7 @@ operating and emitting evidence.
 9. **Incident-response runbook + security alerting + vuln scanning (CC7.1/7.4/7.5, CC6.8).**
    Medium effort; a tabletop incident produces the first evidence.
 10. **Vendor/subprocessor register + DPAs + vendor SOC 2 collection (CC9.2).** Turn Plan B's list
-    into a maintained register; collect Fly.io / provider attestations (also satisfies CC6.4
+    into a maintained register; collect the hosting provider's attestations (also satisfies CC6.4
     physical carve-out). Low-medium effort.
 
 **Tier 3 — availability/confidentiality + closeout**

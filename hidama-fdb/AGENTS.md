@@ -80,7 +80,7 @@ All repositories are in the GitHub organization V-Sekai-fire.
 - **hidama-flowrv** (public): FlowRV, the deterministic RISC-V interpreter, and its conformance gate.
 - **hidama-wt** (public): the WebTransport component: fz (QUIC) and the space feed.
 - **hidama-netphysd** (public): the server that composes the layers.
-- **hidama-fdb-fly-spike** (private): Fly.io deploy files and load scripts for FDB clusters and the public cube-sandbox authority.
+- **hidama-fdb-fly-spike** (private): the hosting platform's deploy files and load scripts for FDB clusters and the public cube-sandbox authority.
 
 The six hidama-logic-*, hidama-island, hidama-flowrv, hidama-wt and hidama-netphysd repositories are published from the fork by `git subtree split`. Their own AGENTS.md files say how to change them.
 

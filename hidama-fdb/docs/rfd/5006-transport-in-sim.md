@@ -13,7 +13,7 @@ the FoundationDB simulation — so are they covered by the seed-reproducible tes
 Yes, by construction: the failover workload (R2 / RFD66606-5008) injects requests through **in-sim
 Flow request streams**, not the external transport. So lease hand-off, zombie-owner fencing, and
 durable-event idempotency are all inside Sim2 and reproduce from a seed. The external QUIC/HTTP-3
-path (RFD66606-5005) is exercised by the Fly.io crash-fault deploy, where real packet loss and
+path (RFD66606-5005) is exercised by the hosted crash-fault deploy, where real packet loss and
 reordering are the point.
 
 ## Reasoning
@@ -25,7 +25,7 @@ reordering are the point.
 - Putting the external transport *inside* the sim would require QUIC + real TLS under Sim2
   (rejected in RFD66606-5005), for no additional coverage of these properties.
 - The split is explicit: **in-sim** request streams for hidama-logic determinism;
-  **out-of-sim** Fly.io deploy for transport/network-fault behaviour.
+  **out-of-sim** hosted deploy for transport/network-fault behaviour.
 
 ## What would reopen this
 
