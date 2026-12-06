@@ -19,7 +19,7 @@ of it can hold a redundant tuple, one that the schema's functional and join depe
 there; and a schema is in ETNF if and only if it is in BCNF and some component of every explicit join
 dependency of it is a superkey. Source: H. Darwen, C. J. Date and R. Fagin, "A normal form for
 preventing redundant tuples in relational databases", *Proceedings of the 15th International
-Conference on Database Theory (ICDT 2012)*, pp. 114–126.
+Conference on Database Theory (ICDT 2012)*, pp. 114–126, doi:10.1145/2274576.2274589.
 
 A schema is split into one relation per column only when ETNF requires it, which it does not for a
 table in BCNF whose keys are all simple keys. So:

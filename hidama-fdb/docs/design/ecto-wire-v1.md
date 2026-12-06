@@ -135,7 +135,7 @@ The kernel is `==`, `fresh`, `conj` and `disj`. This version adds four more goal
 |------|-------------------------|
 | `relation` | the only way a goal reaches the store |
 | `not` | stratified negation as failure; needed for absent facts, and `RelEngine.lean` already has it |
-| `collect` | **the one collecting primitive.** No goal of the four can turn a whole answer stream into one term (findall/bagof). It is sound only on a finite stream: a stream that is not finished when the fuel runs out ends the query in `fuel_exhausted`, never in a partial list. The list is in the pinned answer order. Flagged for V-Sekai-fire/hidama-netphysd#57, so the Lean kernel spec adds the same primitive. |
+| `collect` | **the one collecting primitive.** No goal of the four can turn a whole answer stream into one term (findall/bagof). It is sound only on a finite stream: a stream that is not finished when the fuel runs out ends the query in `fuel_exhausted`, never in a partial list. The list is in the pinned answer order. Flagged for V-Sekai-fire/hidama-netphysd#57, so the Lean kernel spec adds the same primitive. `RelEngine.lean`'s `agg_count` fold builtin becomes a rule: `collect`, then a fold relation over the list. |
 | `compare` | atoms are opaque packed elements, so no relation of the four can order two of them; tuple order is FDB's byte order. **Proposed** native comparison, for the owner to confirm. |
 
 Proposed and **not** in version 1, for the owner: `("add", a, b, c)`, `c = a + b` on integers with at
