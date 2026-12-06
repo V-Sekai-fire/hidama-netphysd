@@ -48,6 +48,59 @@ struct CubeAuthority {
 	uint64_t clock = 0;
 };
 
+// A cube's interactions are use(player, cube, interaction): the wire's action code names the interaction,
+// and cubeUseDecision says, from the cube's rows alone, whether it fires and what each row becomes. The
+// decision is pure so that it can move into rules (the REBAC guard, then the script) without touching
+// the transaction around it.
+enum class RowWrite : uint8_t { KEEP, SET_PLAYER, CLEAR };
+
+struct UseDecision {
+	bool allowed = false;
+	RowWrite holds = RowWrite::KEEP; // tag 9
+	RowWrite controls = RowWrite::KEEP; // tag 4
+	RowWrite standIn = RowWrite::KEEP; // tag 2
+};
+
+inline UseDecision cubeUseDecision(int p_interaction,
+                                   std::optional<uint32_t> p_holder,
+                                   uint32_t p_controller,
+                                   uint32_t p_player) {
+	UseDecision decision;
+	switch (p_interaction) {
+	case ACTION_GRAB:
+	case ACTION_TAKE:
+		// Held by another player: neither a grab nor a take fires. A grab takes the controls too.
+		decision.allowed = !(p_holder.has_value() && *p_holder != p_player);
+		decision.holds = p_interaction == ACTION_GRAB ? RowWrite::SET_PLAYER : RowWrite::KEEP;
+		decision.controls = RowWrite::SET_PLAYER;
+		break;
+	case ACTION_STATE:
+		decision.allowed = p_controller == p_player;
+		decision.standIn = RowWrite::SET_PLAYER;
+		break;
+	default: // RELEASE, and any code the wire does not name, as the referee always treated it
+		decision.allowed = p_holder.has_value() && *p_holder == p_player;
+		decision.holds = RowWrite::CLEAR;
+		decision.controls = RowWrite::CLEAR;
+		break;
+	}
+	return decision;
+}
+
+template <class Txn>
+void writeRow(Txn& p_txn, int p_tag, uint32_t p_zone, uint32_t p_gid, RowWrite p_write, uint32_t p_player) {
+	switch (p_write) {
+	case RowWrite::SET_PLAYER:
+		p_txn.set(keys::authKey(p_tag, p_zone, p_gid), keys::valueU32(p_player));
+		break;
+	case RowWrite::CLEAR:
+		p_txn.clear(keys::authKey(p_tag, p_zone, p_gid));
+		break;
+	case RowWrite::KEEP:
+		break;
+	}
+}
+
 /*
  * rebacApply — the REBAC authority commit of Authority.lean (holds=9, owner/controls=4, clock=5), generic
  * over the seam-A Txn. The 1020 (not_committed) branch stays terminal CONFLICT -- never routed through
@@ -69,28 +122,24 @@ typename Txn::template Result<int> rebacApply(Txn& p_txn,
 		std::optional<ByteString> clock = co_await p_txn.get(keys::authKey(5, p_zone, p_gid));
 		uint64_t clockValue = clock.has_value() ? keys::parseU64(*clock) : 0;
 		uint32_t controller = owner.has_value() ? keys::parseU32(*owner) : 0;
-		bool blocked = holds.has_value() && keys::parseU32(*holds) != p_player; // held by another
-		if (p_action == ACTION_GRAB || p_action == ACTION_TAKE) {
-			if (blocked) {
-				co_return OUT_DENIED;
-			}
-			if (p_action == ACTION_GRAB) {
-				p_txn.set(keys::authKey(9, p_zone, p_gid), keys::valueU32(p_player));
-			}
-			p_txn.set(keys::authKey(4, p_zone, p_gid), keys::valueU32(p_player)); // a grab takes controls too
+		std::optional<uint32_t> holder =
+		    holds.has_value() ? std::optional<uint32_t>(keys::parseU32(*holds)) : std::optional<uint32_t>{};
+		UseDecision decision = cubeUseDecision(p_action, holder, controller, p_player);
+		if (!decision.allowed) {
+			co_return OUT_DENIED;
+		}
+		writeRow(p_txn, 9, p_zone, p_gid, decision.holds, p_player);
+		writeRow(p_txn, 4, p_zone, p_gid, decision.controls, p_player);
+		writeRow(p_txn, 2, p_zone, p_gid, decision.standIn, p_player);
+		switch (decision.controls) {
+		case RowWrite::SET_PLAYER:
 			controller = p_player;
-		} else if (p_action == ACTION_STATE) {
-			if (controller != p_player) {
-				co_return OUT_DENIED;
-			}
-			p_txn.set(keys::authKey(2, p_zone, p_gid), keys::valueU32(p_player)); // stand-in transform
-		} else { // RELEASE
-			if (!(holds.has_value() && keys::parseU32(*holds) == p_player)) {
-				co_return OUT_DENIED;
-			}
-			p_txn.clear(keys::authKey(9, p_zone, p_gid));
-			p_txn.clear(keys::authKey(4, p_zone, p_gid)); // the controls go with the hold
+			break;
+		case RowWrite::CLEAR:
 			controller = 0;
+			break;
+		case RowWrite::KEEP:
+			break;
 		}
 		p_txn.set(keys::authKey(5, p_zone, p_gid), keys::valueU64(clockValue + 1));
 		co_await p_txn.commit();
