@@ -120,6 +120,19 @@ security-core notes.
       any change to them.
     - Zone-backend could still delete or overwrite them, which is an availability risk. FDB backups of
       the customer cluster are the recovery control.
+    - **Why a subspace and not a third cluster:**
+      - one fewer fdbserver, cluster file, CA, rotation, monitoring target and upgrade per machine;
+      - a lower idle overhead per machine;
+      - one backup snapshot restores customer ciphertext together with the Transit keys that decrypt
+        it, from the same moment.
+    - **What it costs:**
+      - **Shared failure.** If the customer cluster is down, Bao is down: no certificate renewals, staff
+        logins or new macaroon root keys. Play continues on open connections and cached grants until
+        certificates (hours) and grants expire.
+      - **Shared upgrades and load.** A customer-cluster upgrade also touches Bao, so zone-backend's
+        batch work (exports, reports) is rate-limited.
+      - **Start order.** The customer cluster comes up first, then Bao, then everything that needs a
+        fresh certificate.
   - **Bao's own FDB certificate** comes from a root that does not depend on FDB (long-lived, or issued
     by the raft-backed seal Bao), so a Bao outage cannot deadlock FDB and Bao at bootstrap.
   - **Access runs one way:** zone-backend may reach game state (bans, restores), and every such write is
