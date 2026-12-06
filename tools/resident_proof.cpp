@@ -803,10 +803,11 @@ int run(std::vector<uint8_t> const& p_elf) {
 	int16_t previousCodes[3] = { 0, 0, 0 };
 	bool havePrevious = false;
 	for (uint32_t tick = THROW_TICK + 2; tick < record.size(); tick++) {
-		bool flying = record[tick].ncon == 0 && record[tick - 1].ncon == 0;
-		if (!flying) {
-			havePrevious = false;
-			continue;
+		if (record[tick].ncon != 0 || record[tick - 1].ncon != 0) {
+			if (inFlight > 0) {
+				break; // it landed: the flight is over
+			}
+			continue; // still leaving the floor
 		}
 		netphys::CubeAuthority authority;
 		std::map<std::string, std::string> store;
