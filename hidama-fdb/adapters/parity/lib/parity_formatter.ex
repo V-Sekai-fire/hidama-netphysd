@@ -15,7 +15,9 @@ defmodule HidamaParity.Formatter do
 
   def handle_cast({:suite_finished, _times}, results) do
     lines = results |> Enum.sort() |> Enum.map(fn {identifier, outcome, location} -> [identifier, "\t", outcome, "\t", location, "\n"] end)
-    :ok = File.write(System.fetch_env!("PARITY_RESULTS"), lines)
+    path = System.fetch_env!("PARITY_RESULTS")
+    :ok = File.mkdir_p(Path.dirname(path))
+    :ok = File.write(path, lines)
     {:noreply, results}
   end
 
