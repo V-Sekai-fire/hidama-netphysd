@@ -36,14 +36,23 @@ def header : List String := [
   "# Fields are separated by tabs."
 ]
 
-def lines : List String := header ++ (Hidama.WireReplay.replay steps).flatMap stepLines
+def lines (reversed : Bool := false) : List String :=
+  header ++ (Hidama.WireReplay.replay steps reversed).flatMap stepLines
 
 end Hidama.WireCorpus
 
+open Hidama.WireCases (orderSteps) in
+open Hidama.WireCorpus (stepLines) in
 def main (arguments : List String) : IO UInt32 := do
   match arguments with
   | [path] =>
-      IO.FS.writeFile path ("\n".intercalate Hidama.WireCorpus.lines ++ "\n")
+      let lines := Hidama.WireCorpus.lines
+      -- The gate a parallel fixpoint inherits: tabling in reverse order must answer the same.
+      let orderLines (reversed : Bool) := (Hidama.WireReplay.replay orderSteps reversed).flatMap stepLines
+      if Hidama.WireCorpus.lines (reversed := true) != lines || orderLines true != orderLines false then
+        IO.eprintln "wire-corpus: tabling in reverse order changes the answers"
+        return 1
+      IO.FS.writeFile path ("\n".intercalate lines ++ "\n")
       return 0
   | _ =>
       IO.eprintln "usage: lake exe wire-corpus <path>"

@@ -5,7 +5,7 @@
 # raw <frame hex> <name>: as request, but the payload is not a packed tuple.
 # response <tuple> <frame hex>: the server's frames on that stream, in order, then FIN.
 # A frame is a 4-byte big-endian length, then a packed tuple. Tuples are in the element syntax of
-# store-tuple-v1.txt. The answers are hand-written until V-Sekai-fire/hidama-netphysd#57 computes them.
+# store-tuple-v1.txt. Query and resume responses are computed by the Lean kernel (Hidama/Kanren.lean); commit responses are written by hand.
 # Fields are separated by tabs.
 reset	a fresh store holds only the root schema row
 request	(s:636f6d6d6974 i:1 i:7 i:0 () () ((s:617373657274 i:0 ((i:0 i:1) (i:0 i:0)) ((i:0 s:6772656574696e67) (i:0 ((s:6964 i:20))) (i:0 ((s:636f756e74 i:20)))))))	0000005502636f6d6d69740015011507140500050005050261737365727400140505141501000514140000050514026772656574696e670000051405050269640015140000000514050502636f756e74001514000000000000	a schema row catalogues relation 1, greeting: key id integer, value count integer

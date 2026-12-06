@@ -261,4 +261,28 @@ def steps : List Step := [
       [var 0] [])
 ]
 
+/-! ## Tabling's order gate
+
+Not in the corpus: `wire-corpus` replays these twice, deriving variants and clauses forward and then in
+reverse, and fails if any answer differs. A parallel fixpoint must pass the same gate. -/
+
+def reach : Int := 8
+
+/-- Three clauses for one relation, so the order they are applied in can show. -/
+def orderSteps : List Step := [
+  .reset "tabling's answers do not depend on the order variants and clauses are derived in",
+  .exchange "the subgroup graph and reach: a base clause, a left-recursive one and a reflexive one"
+    (commit space 0 [] [] (rebacSchemas ++ [schemaRow reach "reach" (pairColumns "group" "ancestor" .integer) []]
+      ++ rebacFacts ++ [
+        ruleRow reach 0 2 [var 0, var 1] (relation subgroup [var 0, var 1] []),
+        ruleRow reach 1 3 [var 0, var 1] (conj [relation reach [var 0, var 2] [], relation subgroup [var 2, var 1] []]),
+        ruleRow reach 2 2 [var 0, var 0] (relation subgroup [var 0, var 1] [])]))
+    [committed 1 []],
+  .computed "reach from one group" (query space 1 (relation reach [number 20, var 0] []) [var 0] []),
+  .computed "reach between every pair" (query space 2 (relation reach [var 0, var 1] []) [var 0, var 1] []),
+  .computed "member through reach's table, in a lower stratum"
+    (query space 1 (conj [relation member [number 1, var 0] [], negation (relation reach [var 0, number 99] [])])
+      [var 0] [])
+]
+
 end Hidama.WireCases

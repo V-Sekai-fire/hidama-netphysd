@@ -27,8 +27,8 @@ def reads (snapshot : Snapshot) (space : Nat) : RangeRead := fun relation keyPre
   let rows := snapshot.filter fun row => startsWith packedPrefix row.key
   (rows.mergeSort fun left right => !lexLt right.key left.key).map fun row => (row.keys, row.values)
 
-def database (versions : List Snapshot) : Database :=
-  { latest := versions.length - 1, readAt := fun readVersion => versions[readVersion]?.map reads }
+def database (reversed : Bool) (versions : List Snapshot) : Database :=
+  { latest := versions.length - 1, reversed, readAt := fun readVersion => versions[readVersion]?.map reads }
 
 def groundElement (bindings : List (Nat × Element)) : Element → Option Element
   | .nested [.integer 0, element] => some element
@@ -70,12 +70,12 @@ def commitVersions (versions : List Snapshot) (request : List Element) (response
   | _, _ => versions
 
 /-- The steps with every computed request turned into an exchange with the kernel's responses. -/
-def replay (steps : List Step) : List Step :=
+def replay (steps : List Step) (reversed : Bool := false) : List Step :=
   (steps.foldl (init := (([[]] : List Snapshot), ([] : List Step))) fun (versions, resolved) step =>
     match step with
     | .reset _ => ([[]], resolved ++ [step])
     | .computed name request =>
-        (versions, resolved ++ [.exchange name request ((answer (database versions) request).getD [])])
+        (versions, resolved ++ [.exchange name request ((answer (database reversed versions) request).getD [])])
     | .exchange _ request responses => (commitVersions versions request responses, resolved ++ [step])
     | .raw .. => (versions, resolved ++ [step])).2
 

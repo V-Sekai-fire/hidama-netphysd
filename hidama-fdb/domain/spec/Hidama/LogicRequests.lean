@@ -23,6 +23,8 @@ def defaultLimit : Nat := 1000
 /-- A store's versions as the read requests see them. -/
 structure Database where
   latest : Nat
+  /-- Tabling's order: reversed only to check that answers do not depend on it. -/
+  reversed : Bool := false
   /-- The reads of one space at one version, or none once that version is gone. -/
   readAt : Nat → Option (Nat → RangeRead)
 
@@ -54,7 +56,7 @@ def catalogued (reads : Nat → RangeRead) (space : Nat) (relation : Int) : Bool
 /-- One page: skip the dropped and the sent answers, take up to the page size within `take`, and peek
 one more to choose `more` or `done`. -/
 def page (read : RangeRead) (variables : Nat) (goal : Goal) (projection : List Pattern) (options : Options)
-    (readVersion sent : Nat) (request : List Element) : List (List Element) :=
+    (readVersion sent : Nat) (request : List Element) (reversed : Bool) : List (List Element) :=
   let limit := options.limit.getD defaultLimit
   let pageSize := match options.take with
     | none => limit
@@ -71,7 +73,7 @@ def page (read : RangeRead) (variables : Nat) (goal : Goal) (projection : List P
         -- Once `take` answers are out the query is done, whatever the goal still holds.
         | some take => if sent + states.length ≥ take then return .ok (states, false) else peek states afterPage
         | none => peek states afterPage
-  match evaluation.run' { fuel := options.fuel.getD defaultFuel } with
+  match evaluation.run' { fuel := options.fuel.getD defaultFuel, reversed } with
   | .error reason => failure { code := reason }
   | .ok (states, hasMore) =>
       let rows := states.map fun state => reify variables state projection
@@ -95,7 +97,7 @@ def evaluate (database : Database) (readVersion : Option Nat) (fields request : 
         let some reads := database.readAt atVersion | throw { code := "transaction_too_old" }
         let parsedGoal ← parseGoal (catalogued reads space) variables goal
         let parsedProjection ← parseTerms variables projection
-        pure (page (reads space) variables parsedGoal parsedProjection parsed atVersion sent request)
+        pure (page (reads space) variables parsedGoal parsedProjection parsed atVersion sent request database.reversed)
       match prepared with
       | .ok responses => responses
       | .error reason => failure reason
