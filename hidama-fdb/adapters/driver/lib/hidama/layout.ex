@@ -1,9 +1,10 @@
 defmodule Hidama.Layout do
   @moduledoc """
-  How an Ecto table lies in the store (`docs/design/ecto-adapter-layout.md`): one relation per
-  table, in ETNF; its key columns are the primary key (or a hidden `_row` integer when the table has
-  none); every other column is an option, the nested tuple `()` for nil or `(value)` for a value.
-  The `schema` row of the relation records the layout, so a table is created by a catalog commit.
+  How an Ecto table lies in the store (`docs/design/ecto-adapter-layout.md`). The base relation,
+  named after the table, holds the key (the primary key, or a hidden `_row` integer when the table
+  has none) and the `null: false` columns. Each nullable column is its own relation, named
+  `table/column`, keyed by the same key; nil is no row there, never a value. Catalog commits create
+  them all at once.
   """
 
   alias Hidama.{EctoAdapter, Wire}
@@ -12,7 +13,7 @@ defmodule Hidama.Layout do
   @epoch_date ~D[1970-01-01]
   @epoch_naive ~N[1970-01-01 00:00:00.000000]
 
-  defstruct [:id, :name, :key_columns, :value_columns]
+  defstruct [:id, :name, :key_columns, :value_columns, satellites: []]
 
   @doc "Fields or filters keyed by column name strings."
   def by_name(fields), do: Map.new(fields, fn {name, value} -> {to_string(name), value} end)
@@ -20,27 +21,53 @@ defmodule Hidama.Layout do
   def relation_name(nil, source), do: source
   def relation_name(prefix, source), do: "#{prefix}.#{source}"
 
-  @doc "The latest catalogued layout of the relation named `name` in the adapter's space."
+  @doc """
+  The latest catalogued layout of the table named `name`: its base relation and its nullable
+  columns' relations, read in one query over the names from `name` up to `name <> "0"`.
+  """
   def lookup(adapter_meta, name) do
-    goal = Wire.relation(0, [Wire.variable(0), Wire.variable(1)], [Wire.atom(name), Wire.variable(2), Wire.variable(3)])
-    {:ok, answers, _read_version} = EctoAdapter.query_catalog(adapter_meta, Wire.query(adapter_meta.space, 4, goal, Enum.map(0..3, &Wire.variable/1)))
+    names = Wire.variable(2)
 
-    case Enum.max_by(answers, fn [_id, [0, version] | _rest] -> version end, fn -> nil end) do
+    goal =
+      Wire.conj([
+        Wire.relation(0, [Wire.variable(0), Wire.variable(1)], [names, Wire.variable(3), Wire.variable(4)]),
+        Wire.compare(">=", names, Wire.atom(name)),
+        Wire.compare("<", names, Wire.atom(name <> "0"))
+      ])
+
+    {:ok, answers, _read_version} = EctoAdapter.query_catalog(adapter_meta, Wire.query(adapter_meta.space, 5, goal, Enum.map(0..4, &Wire.variable/1)))
+
+    latest =
+      answers
+      |> Enum.group_by(fn [[0, id] | _rest] -> id end)
+      |> Enum.map(fn {_id, versions} -> Enum.max_by(versions, fn [_id, [0, version] | _rest] -> version end) end)
+      |> Enum.map(fn [[0, id], _version, [0, relation_name], [0, key_columns], [0, value_columns]] -> {id, relation_name, key_columns, value_columns} end)
+
+    satellites =
+      for {id, relation_name, _keys, [[column, _family]]} <- latest, relation_name == name <> "/" <> column do
+        %{id: id, column: column}
+      end
+
+    case Enum.find(latest, fn {_id, relation_name, _keys, _values} -> relation_name == name end) do
       nil ->
         :error
 
-      [[0, id], _version, [0, key_columns], [0, value_columns]] ->
+      {id, _name, key_columns, value_columns} ->
         {:ok,
          %__MODULE__{
            id: id,
            name: name,
            key_columns: Enum.map(key_columns, fn [column, family] -> {column, family} end),
-           value_columns: Enum.map(value_columns, fn [column, _family] -> column end)
+           value_columns: Enum.map(value_columns, fn [column, _family] -> column end),
+           satellites: Enum.sort_by(satellites, & &1.id)
          }}
     end
   end
 
-  @doc "Catalogues a new relation for an Ecto `create table`: allocate an id, assert its schema row."
+  @doc """
+  Catalogues an Ecto `create table` in one commit: the base relation, and one relation per
+  nullable column, each with an allocated id.
+  """
   def create(adapter_meta, name, columns) do
     added = for {:add, column, type, options} <- columns, do: {Atom.to_string(column), type, options}
 
@@ -51,15 +78,26 @@ defmodule Hidama.Layout do
       end
 
     key_names = Enum.map(key_columns, &hd/1)
-    value_columns = for {column, _type, _options} <- added, column not in key_names, do: [column, 0x05]
+    others = for {column, type, options} <- added, column not in key_names, do: {column, family(type), Keyword.get(options, :null, true)}
+    base_columns = for {column, family, false} <- others, do: [column, family]
+    nullable = for {column, family, true} <- others, do: [column, family]
+
+    relations = [{name, base_columns} | Enum.map(nullable, fn [column, _family] = value_column -> {name <> "/" <> column, [value_column]} end)]
+    count = length(relations)
+
+    operations =
+      relations
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {{relation_name, value_columns}, level} ->
+        [
+          Wire.allocate(level, 0),
+          Wire.assert(0, [Wire.variable(level), Wire.atom(0)], [Wire.atom(relation_name), Wire.atom(key_columns), Wire.atom(value_columns)])
+        ]
+      end)
+
     taken = Wire.check("none", Wire.fresh(4, Wire.relation(0, [Wire.variable(0), Wire.variable(1)], [Wire.atom(name), Wire.variable(2), Wire.variable(3)])))
 
-    operations = [
-      Wire.allocate(0, 0),
-      Wire.assert(0, [Wire.variable(0), Wire.atom(0)], [Wire.atom(name), Wire.atom(key_columns), Wire.atom(value_columns)])
-    ]
-
-    case EctoAdapter.commit_catalog(adapter_meta, 1, [taken], operations) do
+    case EctoAdapter.commit_catalog(adapter_meta, count, [taken], operations) do
       {:ok, _allocated} -> :ok
       {:error, "check_failed", _detail} -> :ok
     end
@@ -81,8 +119,8 @@ defmodule Hidama.Layout do
   end
 
   @doc """
-  The key and option values of a row from its fields (column name strings or atoms to elements).
-  `allocate` is true when the key is a single integer the server allocates.
+  A row's key, its base values and its nullable columns (each `{satellite, value or nil}`), from its
+  fields. `allocate` is true when the key is a single integer the server allocates.
   """
   def row_of_fields(%__MODULE__{} = relation, fields) do
     by_name = Map.new(fields, fn {name, value} -> {to_string(name), value} end)
@@ -97,12 +135,13 @@ defmodule Hidama.Layout do
     values =
       Enum.map(relation.value_columns, fn column ->
         case Map.get(by_name, column) do
-          nil -> []
-          value -> [value]
+          nil -> raise ArgumentError, "null value in column #{inspect(column)} of #{inspect(relation.name)} violates not-null constraint"
+          value -> value
         end
       end)
 
-    %{key: key, values: values, allocate: allocate, row: by_name}
+    satellites = Enum.map(relation.satellites, &{&1, Map.get(by_name, &1.column)})
+    %{key: key, values: values, satellites: satellites, allocate: allocate, row: by_name}
   end
 
   @doc "Puts each allocated key into its row, in order."
@@ -118,57 +157,99 @@ defmodule Hidama.Layout do
     rows
   end
 
+  @doc "The asserts of a new row under `key` (terms): the base row and each present nullable column."
+  def insert_operations(relation, plan, key) do
+    present = for {satellite, value} <- plan.satellites, value != nil, do: Wire.assert(satellite.id, key, [Wire.atom(value)])
+    [Wire.assert(relation.id, key, Enum.map(plan.values, &Wire.atom/1)) | present]
+  end
+
+  @doc "The writes that make the stored row equal `plan`: a nil column's row is retracted."
+  def write_operations(relation, plan) do
+    key = Enum.map(plan.key, &Wire.atom/1)
+
+    columns =
+      Enum.map(plan.satellites, fn
+        {satellite, nil} -> Wire.retract(satellite.id, key)
+        {satellite, value} -> Wire.assert(satellite.id, key, [Wire.atom(value)])
+      end)
+
+    [Wire.assert(relation.id, key, Enum.map(plan.values, &Wire.atom/1)) | columns]
+  end
+
+  @doc "The retracts that delete the row with `key` from every relation of the table."
+  def retract_operations(relation, plan) do
+    key = Enum.map(plan.key, &Wire.atom/1)
+    [Wire.retract(relation.id, key) | Enum.map(relation.satellites, &Wire.retract(&1.id, key))]
+  end
+
   @doc "A goal true when the row with `key` exists, whatever its values."
   def row_goal(relation, key) do
     count = length(relation.value_columns)
     Wire.fresh(count, Wire.relation(relation.id, key, Enum.map(0..(count - 1)//1, &Wire.variable/1)))
   end
 
-  @doc "A goal true when the row is exactly as read."
+  @doc "A goal true when the row is exactly as read, absent nullable columns included (at depth 0)."
   def exact_row_goal(relation, row) do
     plan = row_of_fields(relation, row)
-    Wire.relation(relation.id, Enum.map(plan.key, &Wire.atom/1), Enum.map(plan.values, &Wire.atom/1))
+    key = Enum.map(plan.key, &Wire.atom/1)
+
+    columns =
+      Enum.map(plan.satellites, fn
+        {satellite, nil} -> absent(satellite, key, 0)
+        {satellite, value} -> Wire.relation(satellite.id, key, [Wire.atom(value)])
+      end)
+
+    Wire.conj([Wire.relation(relation.id, key, Enum.map(plan.values, &Wire.atom/1)) | columns])
   end
 
+  # True when the nullable column has no row under `key`; `depth` is the variables in scope.
+  defp absent(satellite, key, depth), do: Wire.negation(Wire.fresh(1, Wire.relation(satellite.id, key, [Wire.variable(depth)])))
+
   @doc """
-  A goal over one variable per column (keys, then values) that binds the columns in `equalities`
-  (column name to element, nil for an absent value) before reading, so a bound key is a point read.
+  A goal over one variable per column (keys, base values, then nullable columns) that binds the
+  columns in `equalities` (column name to element, nil for absent) before reading, so a bound key is
+  a point read. A nullable column that has no row stays an unbound variable in the answer.
   """
   def match_goal(relation, equalities) do
-    columns = Enum.map(relation.key_columns, &elem(&1, 0)) ++ relation.value_columns
-    key_count = length(relation.key_columns)
+    key_names = Enum.map(relation.key_columns, &elem(&1, 0))
+    base_names = key_names ++ relation.value_columns
+    total = length(base_names) + length(relation.satellites)
+    key = Enum.map(0..(length(key_names) - 1)//1, &Wire.variable/1)
 
     bindings =
-      for {column, index} <- Enum.with_index(columns), Map.has_key?(equalities, column) do
-        value = Map.fetch!(equalities, column)
-
-        element =
-          case {index < key_count, value} do
-            {true, key_value} -> key_value
-            {false, nil} -> []
-            {false, present} -> [present]
-          end
-
-        Wire.unify(Wire.variable(index), Wire.atom(element))
+      for {column, index} <- Enum.with_index(base_names), Map.has_key?(equalities, column) do
+        case Map.fetch!(equalities, column) do
+          nil -> Wire.disj([])
+          value -> Wire.unify(Wire.variable(index), Wire.atom(value))
+        end
       end
 
-    variables = Enum.map(0..(length(columns) - 1)//1, &Wire.variable/1)
-    {keys, values} = Enum.split(variables, key_count)
-    {Wire.conj(bindings ++ [Wire.relation(relation.id, keys, values)]), length(columns)}
+    base = Wire.relation(relation.id, key, Enum.map(length(key_names)..(length(base_names) - 1)//1, &Wire.variable/1))
+
+    columns =
+      relation.satellites
+      |> Enum.with_index(length(base_names))
+      |> Enum.map(fn {satellite, index} ->
+        present = Wire.relation(satellite.id, key, [Wire.variable(index)])
+
+        case Map.fetch(equalities, satellite.column) do
+          {:ok, nil} -> absent(satellite, key, total)
+          {:ok, value} -> Wire.conj([Wire.unify(Wire.variable(index), Wire.atom(value)), present])
+          :error -> Wire.disj([present, absent(satellite, key, total)])
+        end
+      end)
+
+    {Wire.conj(bindings ++ [base | columns]), total}
   end
 
   @doc "A row (column name to element, nil when absent) from one reified answer."
   def row_of_answer(relation, answer) do
-    {keys, values} = Enum.split(answer, length(relation.key_columns))
-    key_pairs = Enum.zip_with(relation.key_columns, keys, fn {column, _family}, [0, element] -> {column, element} end)
+    names = Enum.map(relation.key_columns, &elem(&1, 0)) ++ relation.value_columns ++ Enum.map(relation.satellites, & &1.column)
 
-    value_pairs =
-      Enum.zip_with(relation.value_columns, values, fn
-        column, [0, []] -> {column, nil}
-        column, [0, [element]] -> {column, element}
-      end)
-
-    Map.new(key_pairs ++ value_pairs)
+    Map.new(Enum.zip(names, answer), fn
+      {column, [0, element]} -> {column, element}
+      {column, [1, _unbound]} -> {column, nil}
+    end)
   end
 
   @doc "An element as Ecto receives it, before its loaders: bytes and doubles unwrapped."
