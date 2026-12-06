@@ -7,6 +7,8 @@
 path	owner
 .clang-format	server
 .clang-tidy	server
+.github/workflows/hidama-fdb-ci.yml	server
+.github/workflows/hidama-fdb-flakehub-publish.yml	server
 .github/workflows/netphys.yml	server
 .github/workflows/reuse.yml	server
 .gitignore	server
@@ -31,6 +33,7 @@ guests/netphys_guest_mock_test.c	server
 guests/query_ctype_guest.c	server
 guests/query_smoke_guest.c	server
 guests/rebac_check_guest.c	server
+hidama-fdb/	server
 include/netphys/NetphysCore.h	server
 include/netphys/NetphysFdbAdapter.h	server
 include/netphys/NetphysFeedFrames.h	server
