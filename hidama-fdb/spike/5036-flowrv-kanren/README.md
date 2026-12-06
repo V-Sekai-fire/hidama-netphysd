@@ -30,3 +30,10 @@ one smart object each. One `sit` firing costs about 1,200 gates (k ≈ 3.2 over 
 where every character sits in the same tick is about 1.9 × 10^8 gates. Holding the result is physics, every tick:
 1.11 M FlowRV instructions per pair-tick today (interactor-avbd-guest spike/chair-pairs), so about 3.6 M gates at
 this k. That is 5.6 × 10^11 gates per tick for the CPK count, or 8.4 × 10^12 gates/s at 15 Hz.
+
+## Frontier: gates per core per second
+
+| Change | M gates/s (two runs) | Kept |
+|---|---|---|
+| Baseline, branch = disjunction | 1.35, 1.46 | yes |
+| Guarded choice: pick the side by the ground outcome before forking the state | 1.46, 1.45 | no, inside noise; forking is not the cost |
