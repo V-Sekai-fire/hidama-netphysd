@@ -16,8 +16,7 @@ shares. The other repositories of the family link here and do not repeat these r
 - REUSE: one root `REUSE.toml` with the catch-all annotation `precedence = "closest"`, and the license texts in `LICENSES/` from `reuse download`. This is the convention of hidama-fdb#56.
 - Code from other holders keeps its holder and its license.
 
-### Test first on GitHub
-- The first commit of a PR is its failing gate, and CI must show it red. The next commit makes it green.
+### Evidence on GitHub
 - CI is the evidence. A local run is not.
 - Prove a new gate with a planted control: a deliberate fault that the gate must catch.
 
