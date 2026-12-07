@@ -580,3 +580,78 @@ target, FlowRV alone): 48,974. As the engine uses FDB today, the space needs 47.
 8,028 times the lab's STATE-shaped ceiling and 117.5 times one logical database's 400K. Gaps named: no
 avatar pose relay, no interest management (all-to-all feed), one datagram slot each way, 256 bodies per
 zone. Step 10 measures again on the one engine.
+
+---
+
+## 2026-12-07 — RFD66606-5036 — MuJoCo `mj_step` on the FlowRV interpreter
+
+**Question.** Does MuJoCo `mj_step` run deterministically on the FlowRV interpreter through a minimal runtime
+shim, before the libnetphys carve-out? (Plan I Stage 3. It ran on 2026-12-03 in `datasource-foundationdb` as
+"spike 5023", a number this register gives to the AOT RelEngine spike; it is registered here as 5036.)
+
+**Apparatus.** `spike/5036-flowrv-mujoco/`: the `FlowRVStore.cpp` decode/execute core lifted standalone
+(`harness.cpp`, `harness_linux.cpp` with a Linux-syscall bridge), a freestanding rv64g N-body guest, and an
+embedded cube model (3 boxes and a floor) linked against the vendored MuJoCo 3.14.0 bitcode.
+
+**Observation.** The N-body guest's state hash is bit-identical to the same source run natively on x86-64, and
+again with `-march=rv64gc`. 1000 `mj_step`s run 144,541,464 instructions with `faulted=0`; the cubes come to
+rest as in a host MuJoCo run; the digest `3d1cb7abfcbe0740` repeats on a second run and with another arena
+size. About 4.94 ms and 155,782 instructions per step on a loaded box, 0.32 of the 15.625 ms budget.
+
+**Result: PASS.** The interpreter alone fits 64 Hz for a small cube world; the asmjit JIT (5024) is needed to
+grow the cube count, not to reach real time. FENCE and FENCE.I, the one rv64gc gap, landed in the fork as #42.
+
+---
+
+## 2026-12-07 — RFD66606-5037 — the casync chunker seeded as desync seeds it
+
+**Question.** Does the fork's chunker (`contrib/fz/src/casync`) cut where desync cuts?
+
+**Apparatus.** `spike/5037-casync-desync-seed/`: `extract.py` writes two content-defined blobs from the programs
+corpus (`domain/spec/corpus/store-programs-v1.txt`), and `cuts.cpp` cuts them with min / avg / max =
+4096 / 16384 / 49152.
+
+**Observation.** Seeded over the window before the minimum, the chunker's cuts match the corpus (desync) on both
+blobs; with the zeroed window, the fork's behaviour then, they do not.
+
+**Result: PASS.** The fork took the seeding as `datasource-foundationdb` #114, with the zeroed window as the
+planted control. Not covered: no corpus chunk is cut at exactly the minimum.
+
+---
+
+## 2026-12-07 — RFD66606-5038 — the ReBAC authority on space-wide store rows
+
+**Question.** Can `holds`, `controls` and `clock` move from per-zone keys `(tag, zone, gid)` to space-wide
+relational rows `(space, relation, cube)` with the same authority, and does that keep a hold when a cube changes
+island? (Step 2b of proximity ownership; owner, 2026-12-07: "rebac is global".)
+
+**Apparatus.** `spike/5038-global-rebac/`: `rebacApplyKeyed.patch` splits the fork's `rebacApply` into
+`rebacApplyKeyed(txn, keyOf, ...)`; `global_rebac_spike.cpp` runs both key layouts on MemTxn, with the stable
+cube id `birthZone << 32 | gid`.
+
+**Observation.** 20,000 random GRAB/TAKE/STATE/RELEASE ops from 4 players over 6 cubes give identical outcomes.
+After a cube moves from zone 7 to zone 8, per-zone keys deny the holder's STATE and let another player's GRAB
+take the cube; space-wide rows commit the STATE and deny the GRAB. Keys grow from 9 to 15 bytes.
+
+**Result: PASS.** Space-wide rows are the right home for the authority. In the fork, the keyed split trips
+the netphys key inventory, which reads only literal `authKey(tag, ...)` calls (`datasource-foundationdb` #123).
+
+---
+
+## 2026-12-07 — RFD66606-5039 — where a 4-island netphysd tick goes
+
+**Question.** Why does the 256-cube ground scene (4 islands of 64 at rest) run at about 14–27 ticks/s on one node
+against 64 Hz?
+
+**Apparatus.** `spike/5039-pipelined-commits/`: netphysd logging each island's step, commit and publish time
+over 64 ticks under `NETPHYSD_DEBUG=1`, off-live on the desk with a local FDB.
+
+**Observation.** Per island and tick: about 2 ms guest step and 9 ms FDB commit wait, publish 0. Run serially,
+a turn of four islands takes about 45 ms (about 22 ticks/s); commits in flight together within a turn would take
+about 18 ms, and overlapping tick N's commit with tick N+1's steps about 10 ms, inside the 15.6 ms budget. The
+guest never set the asleep flag, so resting cubes were committed every tick.
+
+**Result.** The tick is bound by serial commit waits. With the guest's asleep flag, a sleeping island ticks once
+a second and sends only its heartbeat (landed in the fork as #113). The fork keeps the per-island publish time in
+its debug line.
+
