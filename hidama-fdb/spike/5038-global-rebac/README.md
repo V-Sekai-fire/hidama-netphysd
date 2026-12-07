@@ -7,7 +7,9 @@ function. It runs today's per-zone keys against relational-store rows `(space, r
 layer, as StoreCatalog.h rows). The cube id is stable: `birthZone << 32 | gid`, fixed at seed and never
 changed by a merge or split.
 
-Run: `c++ -std=c++20 -O2 -I. -Icontrib/fz/src/transport fdbserver/netphys/spike/global-rebac/global_rebac_spike.cpp`,
+Run, in a datasource-foundationdb checkout with `rebacApplyKeyed.patch` (this folder) applied to
+`fdbserver/netphys/NetphysCore.h` and this folder copied to `fdbserver/netphys/spike/global-rebac/`:
+`c++ -std=c++20 -O2 -I. -Icontrib/fz/src/transport fdbserver/netphys/spike/global-rebac/global_rebac_spike.cpp`,
 timed under the desk lock, pinned to core 4, on MemTxn.
 
 | ops | identical outcomes | committed | denied |
