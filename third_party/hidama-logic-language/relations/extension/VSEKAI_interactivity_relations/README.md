@@ -40,6 +40,15 @@ object that marks it as the term type:
 { "signature": "custom", "extensions": { "VSEKAI_interactivity_relations": {} } }
 ```
 
+### The core and the standard library
+
+The language is six primitives, `event/apply`, `flow/case`, `type/match`, `match/fresh`, `type/tuple` and the
+empty list, with tabling; its search is KanrenSlang, written in Lean with LeanSlang. Everything else a graph does,
+it does with `KHR_interactivity`'s own operations, which the text form's standard library provides: each pure
+operation is called by its name, and flow, variable, pointer and event operations have statements (see
+*Appendix: Text Form*). The text form is a Lisp-1: one namespace holds variables, lets, parameters, relations, custom
+events and the library's operations, a name means one thing, and a call means the same wherever it is written.
+
 ### States, goals and answers
 
 A *state* is a substitution (the bindings of logic variables), the graph's custom variables and the
@@ -228,17 +237,27 @@ run (q):
 |---|---|
 | `relation name(p, ...):` | a custom event `name` with values `p, ...` (names distinct) and its `event/receive` |
 | `run (x, y):`, `run 4 (q):` | the default graph and `answers`; query variable names distinct |
-| `on start:`, `on tick:` | `event/onStart`, `event/onTick` |
+| `on start:`, `on tick:` | `event/onStart`, `event/onTick` (`timeSinceStart`, `timeSinceLastTick` in scope) |
+| `on select n:` | `event/onSelect` of KHR_node_selectability for node `n` and its subtree (`selectedNode` in scope) |
+| `on name(p type, ...):`, `name(a, ...)` as a goal | a custom event `name` with typed values, its `event/receive` (`p` in scope), `event/send` |
 | `a == b` (a goal) | a unification guard: `type/match`, `flow/branch`, empty `flow/case` |
-| `a == b` (in an expression) | `math/eq` |
 | `conde` with `\| ...` | `flow/case` |
 | `fresh (a, d):` | `match/fresh`; names must be fresh (not shadow a parameter or KHR var) |
-| `name(args)` | `event/apply` of the event `name` |
+| `name(args)` as a goal | `event/apply` of the relation `name`, or `event/send` of the custom event `name` |
 | `log("text {v}")` | `debug/log` |
-| `if c` with `\| then \| else` | `flow/branch` |
+| `branch c` with `\| true \| false` | `flow/branch` |
 | `while c:` | `flow/while` (body to `loopBody`, exit to `completed`) |
 | `switch c` | `flow/switch` (integer case labels; each label once; `else` required, exactly once, last) |
 | `var v = 40`, `v := e` | a custom variable, `variable/set`; each name is declared once |
+| `delay s` | `flow/setDelay`; the goals after it run on `done` |
+| `pointer type "/nodes/[n]/translation"`, and `:= e` after it | `pointer/get`, `pointer/set`; `[name]` is an int parameter, `{name}` a ref |
+| `ref "/nodes/5"` | a `ref` value |
+| `add(a, b)`, `lt(a, b)`, `select(c, a, b)`, `math/eq(a, b)`, `ref/eq(a, b)`, `f(socket: e)` | the pure operation of that name (category/name when two share it), its inputs in the specification's order or by socket; there are no infix operators |
+| `e.socket` | one output of a multi-output operation, such as `extract2(v).0` |
+| `math/switch(selection: s, default: d, 0: a, 1: b)` | `math/switch`, its cases the numbered sockets |
+| `float3(-1.0, 1.0, 1.0)`, `-2` | an inline value of that type; a negative number |
+| `let n = e` | names `e`'s node; every use shares it (top level, or within a block) |
+| `sequence` with `\| goals \| goals` | `flow/sequence`; the goals after it follow the last arm |
 | `[1, 2]`, `#'sym`, `[]` (constants) | an inline term value, `[[1, 2]]` and `["sym"]`; `[]` is the type-default |
 | `pair(a, d)`, `[a, & d]`, lists holding variables | `type/tuple` |
 

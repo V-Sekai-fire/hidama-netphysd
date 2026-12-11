@@ -125,8 +125,8 @@ def genArith (size : Nat) : G (List String) := do
   let f1 ← pick #["1.5", "0.5", "2.0", "1.0"]
   let f2 ← pick #["0.25", "1.0", "0.0"]
   return ["relation count(n, acc, f, out):", "  conde", "  | n == 0", "    out == [acc, f]",
-    "  | fresh (m, a2, f2, c):", "      c == 0 < n", "      c == true", "      m == n - 1",
-    s!"      a2 == acc * {a} + n % {b} - n / {c}", s!"      f2 == f * {f1} - {f2}", "      count(m, a2, f2, out)", "",
+    "  | fresh (m, a2, f2, c):", "      c == lt(0, n)", "      c == true", "      m == sub(n, 1)",
+    s!"      a2 == sub(add(mul(acc, {a}), rem(n, {b})), div(n, {c}))", s!"      f2 == sub(mul(f, {f1}), {f2})", "      count(m, a2, f2, out)", "",
     "run 0 (q):", ind 2 s!"count({size}, {← below 4}, {← pick #["0.5", "1.0", "0.0"]}, q)"]
 
 /-- Random relations: recursion, choice, fresh variables, arithmetic and comparison, nested `size` deep. -/
@@ -156,9 +156,9 @@ where
       let args ← times ar fun _ => term scope 1
       return [ind i s!"{nm}({", ".intercalate args})"]
     else if !scope.isEmpty && c < 45 then
-      return [ind i s!"{← pick scope} == {← num} {← pick #["+", "-", "*"]} {← num}"]
+      return [ind i s!"{← pick scope} == {← pick #["add", "sub", "mul"]}({← num}, {← num})"]
     else if !scope.isEmpty && c < 52 then
-      return [ind i s!"{← pick scope} == {← num} {← pick #["<", "<="]} {← num}"]
+      return [ind i s!"{← pick scope} == {← pick #["lt", "le"]}({← num}, {← num})"]
     else return [ind i s!"{← term scope 2} == {← term scope 2}"]
 
 def genMixed (size : Nat) : G (List String) := do
