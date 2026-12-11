@@ -6,7 +6,7 @@
 [subrepo]
 	remote = https://github.com/V-Sekai-fire/hidama-island.git
 	branch = main
-	commit = c5a65c771df21bd6e168e4af48dd3114ab569282
-	parent = 1f7450940c90eb2e759aaa5ac9d48d1859b5c2f8
+	commit = 468564f4069413d58daf2612d03892a07c25fcd9
+	parent = c81833592977a230ee3ea917e068b56316e19f12
 	method = merge
 	cmdver = 0.4.9
