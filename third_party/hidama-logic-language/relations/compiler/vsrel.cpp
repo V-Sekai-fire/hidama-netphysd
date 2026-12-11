@@ -3,6 +3,7 @@
 // extension/VSEKAI_interactivity_relations/README.md.
 #include "vsrel.h"
 
+#include "std_interactivity.inc"
 #include "vkr_core.h"
 
 #include <cctype>
@@ -84,8 +85,10 @@ LocalVector<Tok> lex(const String &p_s) {
 			adv(j - i);
 			continue;
 		}
-		if (isdigit((unsigned char)c)) {
-			size_t j = i;
+		// A number, signed as shrubbery's are: a '-' right before a digit is its sign unless it follows a term.
+		const bool after_term = !out.is_empty() && (out[out.size() - 1].k == Tok::ID || out[out.size() - 1].k == Tok::NUM || out[out.size() - 1].k == Tok::STR || out[out.size() - 1].k == Tok::CLOSE);
+		if (isdigit((unsigned char)c) || (c == '-' && i + 1 < p_s.length() && isdigit((unsigned char)p_s[i + 1]) && !after_term)) {
+			size_t j = i + 1;
 			while (j < p_s.length() && (isdigit((unsigned char)p_s[j]) || p_s[j] == '.')) {
 				j++;
 			}
@@ -167,6 +170,7 @@ struct Node {
 	LocalVector<Node *> kids;
 };
 using P = Node *;
+#include "sexp.h"
 P mk(Node::K p_k, const Tok &p_t, String p_text = "") {
 	auto n = memnew(Node);
 	n->k = p_k;
@@ -251,6 +255,13 @@ struct Reader {
 			if (t.k == Tok::COLON) {
 				const Tok colon = t;
 				i++;
+				if (p_in_pair) {
+					// inside (), [] or {}, `name: e` is one group: its block ends at the next ',' or the close
+					P b = mk(Node::BLOCK, colon);
+					b->kids.push_back(group(cur().col, true));
+					g->kids.push_back(b);
+					continue;
+				}
 				g->kids.push_back(block_after(colon, p_gcol));
 				continue;
 			}
@@ -294,6 +305,28 @@ struct Reader {
 };
 
 // ---- JSON writing ----
+// The shrubbery tree in its S-expression form, as Rhombus writes it: (multi (group ...) ...), (parens ...),
+// (brackets ...), (braces ...), (block ...), (alts (block ...) ...), (op +); names and numbers as themselves.
+String shrubbery_sexp(const P &p_node) {
+	static const char *const lists[] = { "group", "block", "alts", "parens", "brackets", "braces" };
+	if (p_node->k <= Node::BRACES) {
+		String r = String("(") + lists[p_node->k];
+		for (auto &kid : p_node->kids) {
+			r += " " + shrubbery_sexp(kid);
+		}
+		return r + ")";
+	}
+	return p_node->k == Node::STR ? sexp_quote(p_node->t) : p_node->k == Node::OP ? "(op " + p_node->t + ")"
+																				  : p_node->t;
+}
+String shrubbery_sexp(const LocalVector<P> &p_doc) {
+	String r = "(multi";
+	for (auto &g : p_doc) {
+		r += " " + shrubbery_sexp(g);
+	}
+	return r + ")";
+}
+
 String q(const String &p_s) {
 	String r = "\"";
 	for (int ci = 0; ci < p_s.length(); ci++) {
@@ -357,8 +390,21 @@ struct GraphB {
 		String body = json_body();
 		// The term type is the last type, so a graph that uses none of this extension is plain KHR_interactivity.
 		const bool term = body.find("\"type\":3") != -1 || body.find("VSEKAI_interactivity_relations") != -1;
-		return "{\"types\":[{\"signature\":\"int\"},{\"signature\":\"float\"},{\"signature\":\"bool\"}" +
-				String(term ? ",{\"signature\":\"custom\",\"extensions\":{\"VSEKAI_interactivity_relations\":{}}}" : "") + "]" + body;
+		String types = "{\"signature\":\"int\"},{\"signature\":\"float\"},{\"signature\":\"bool\"}" +
+				String(term ? ",{\"signature\":\"custom\",\"extensions\":{\"VSEKAI_interactivity_relations\":{}}}" : "");
+		// float2 to float4x4 and ref follow, each only when used: their indices are placeholders until now.
+		int next = term ? 4 : 3;
+		for (const char *vec : { "float2", "float3", "float4", "float2x2", "float3x3", "float4x4", "ref" }) {
+			const String mark = String("%") + vec + "%";
+			if (body.find(mark) != -1) {
+				const String index = itos(next++);
+				for (int at = body.find(mark); at != -1; at = body.find(mark, at)) {
+					body = body.substr(0, at) + index + body.substr(at + mark.length());
+				}
+				types += String(",{\"signature\":\"") + vec + "\"}";
+			}
+		}
+		return "{\"types\":[" + types + "]" + body;
 	}
 	String json_body() const {
 		String s;
@@ -409,8 +455,44 @@ struct Translator {
 	GraphB *graph_builder = nullptr;
 	LocalVector<RBMap<String, String>> scopes;
 	RBMap<String, int> khr_vars;
-	bool has_tick = false;
-	int tick_event = -1; // custom event index of the onTick entry, or -1
+	bool has_tick = false; // an `on tick` handler: KHR_interactivity's event/onTick
+	RBMap<String, int> custom_events; // `on name:` handlers: name -> custom event index
+	// `on name(param type, ...):` handlers: name -> the event's values, in order, each "name" and its type index.
+	RBMap<String, LocalVector<Pair<String, String>>> event_params;
+	bool selects = false; // an `on select` handler uses KHR_node_selectability
+	// A value type by name: a placeholder for float2, float3 and ref (GraphB::json numbers them).
+	String type_index(const P &p_name);
+	// A pointer template's {name} parameters as value sockets, each a name in scope.
+	// A pointer template's parameters as value sockets, each a name in scope: [name] an int, {name} a ref
+	// (KHR_interactivity's JSON Pointer Templates). A doubled bracket is a literal bracket.
+	String template_values(const P &p_at, const String &p_template);
+
+	// The standard library (std/interactivity.vsrel, embedded by xxd): each operation's name and input sockets, read
+	// with the shrubbery reader from its `operation category/name(socket, ...)` groups.
+	LocalVector<Pair<String, LocalVector<String>>> std_ops;
+	RBMap<String, int> std_literals; // `literal type(n, ...)`: a type written as its numbers, and how many
+	// `statement word category/name` and `prefix word category/name` (or `prefix word type`): word -> what it writes.
+	RBMap<String, String> std_statements, std_prefixes, std_handlers; // and `handler word event/op` (on word:)
+	// A statement's shape, when the library gives one: its input (name and type), the output flows its alternatives
+	// go to (arms), the one its block goes to (body), and the one the goals after it continue from (next).
+	struct Shape {
+		String input, input_type, body, next;
+		LocalVector<String> arms;
+	};
+	RBMap<String, Shape> std_shapes; // operation -> shape
+	// Whether item p_k of p_items is the word the standard library gives the operation p_op, as a statement or a prefix.
+	bool word_in(const RBMap<String, String> &p_words, const LocalVector<P> &p_items, size_t p_k, const char *p_op);
+	bool word(const LocalVector<P> &p_items, size_t p_k, const char *p_op);
+	bool prefix(const LocalVector<P> &p_items, size_t p_k, const char *p_op);
+	// Whether a node is the word the standard library gives the event p_op after `on` (on start:, on tick:, on select n:).
+	bool handler(const P &p_word, const char *p_op);
+	void read_std();
+
+	// Top-level `let name = e`: each compiled once, where first used, in a scope of its own, so every handler that uses
+	// it shares its node.
+	RBMap<String, P> top_lets;
+	RBMap<String, String> top_let_src;
+	RBMap<String, bool> top_let_busy;
 
 	String lookup(const P &p_id) {
 		for (size_t i = scopes.size(); i-- > 0;) {
@@ -418,10 +500,29 @@ struct Translator {
 				return *found;
 			}
 		}
+		if (const String *found = top_let_src.getptr(p_id->t)) {
+			return *found;
+		}
+		if (const P *g = top_lets.getptr(p_id->t)) {
+			if (top_let_busy.has(p_id->t)) {
+				fail(p_id->line, p_id->col, "let " + p_id->t + " uses itself");
+			}
+			top_let_busy[p_id->t] = true;
+			LocalVector<RBMap<String, String>> outer = scopes;
+			scopes.clear();
+			scopes.push_back({});
+			const String src = expr((*g)->kids, 3, (*g)->kids.size());
+			scopes = outer;
+			top_let_src[p_id->t] = src;
+			return src;
+		}
 		if (const int *v = khr_vars.getptr(p_id->t)) {
 			int n = graph_builder->node(graph_builder->decl("variable/get"),
 					",\"configuration\":{\"variable\":{\"value\":[" + itos(*v) + "]}}");
 			return "{\"node\":" + itos(n) + "}";
+		}
+		if (rels.has(p_id->t) || custom_events.has(p_id->t)) {
+			fail(p_id->line, p_id->col, "'" + p_id->t + "' is a " + (rels.has(p_id->t) ? "relation" : "custom event") + ", called as a goal, not a value");
 		}
 		fail(p_id->line, p_id->col, "'" + p_id->t + "' is not a parameter, fresh variable or variable in scope");
 	}
@@ -465,35 +566,22 @@ struct Translator {
 				",\"values\":{\"first\":" + p_first + ",\"rest\":" + p_rest + "}");
 		return node_src(n);
 	}
-	// An expression: items of a group (no block). Precedence: * over + and -, over < and <=, over ==.
+	// name(a, ...) or name(socket: a, ...): the operation called name (or category/name), its input value sockets given in
+	// the order the specification lists them or by name. float2(...) to float4x4(...) of numbers are inline values of
+	// that type. math/switch takes its cases from the numbered sockets.
+	String call(const P &p_at, const String &p_name, const P &p_args);
+
+	// An expression: items of a group (no block). There are no operators: an operation is a call by its name.
+	// A value that is one of KHR_interactivity's, from khr_expr; empty for any other.
+	String khr_expr(const LocalVector<P> &p_it, size_t p_b, size_t p_e);
+
 	String expr(const LocalVector<P> &p_it, size_t p_b, size_t p_e) {
 		if (p_b >= p_e) {
 			fail(0, 0, "an empty expression");
 		}
-		for (const char *ops : { "==", "<,<=", "+,-", "*,/,%" }) {
-			int depth = 0;
-			(void)depth;
-			for (size_t k = p_e; k-- > p_b + 1;) {
-				const P &x = p_it[k];
-				if (x->k != Node::OP) {
-					continue;
-				}
-				String set = String(",") + ops + ",";
-				if (set.find("," + x->t + ",") == -1) {
-					continue;
-				}
-				static const char *const ops_khr[][2] = { { "==", "math/eq" }, { "<", "math/lt" }, { "<=", "math/le" },
-					{ "+", "math/add" }, { "-", "math/sub" }, { "*", "math/mul" }, { "/", "math/div" }, { "%", "math/rem" } };
-				String khr_op;
-				for (const auto &o : ops_khr) {
-					if (x->t == o[0]) {
-						khr_op = o[1];
-					}
-				}
-				String a = expr(p_it, p_b, k), c = expr(p_it, k + 1, p_e);
-				int n = graph_builder->node(graph_builder->decl(khr_op), ",\"values\":{\"a\":" + a + ",\"b\":" + c + "}");
-				return node_src(n);
-			}
+		// KHR_interactivity's values: calls, .socket, pointer reads and refs (vsrel_interactivity.h)
+		if (String r = khr_expr(p_it, p_b, p_e); !r.is_empty()) {
+			return r;
 		}
 		const P &x = p_it[p_b];
 		if (p_e - p_b == 2 && x->k == Node::OP && x->t == "#'" && p_it[p_b + 1]->k == Node::ID) {
@@ -509,6 +597,11 @@ struct Translator {
 			return pair(h, t);
 		}
 		if (p_e - p_b != 1) {
+			for (size_t k = p_b; k < p_e; k++) {
+				if (p_it[k]->k == Node::OP) {
+					fail(p_it[k]->line, p_it[k]->col, "'" + p_it[k]->t + "' is not an operation: there are no infix operators; call the operation by name, such as add(a, b)");
+				}
+			}
 			fail(x->line, x->col, "cannot read this as a term");
 		}
 		if (x->k == Node::PARENS && x->kids.size() == 1) {
@@ -554,6 +647,9 @@ struct Translator {
 		Exits ex;
 		for (auto &g : p_block->kids) {
 			auto [h, e] = goal(g);
+			if (h < 0) {
+				continue; // a let: no flow
+			}
 			if (head < 0) {
 				head = h;
 			} else {
@@ -565,14 +661,24 @@ struct Translator {
 		}
 		return { head, ex };
 	}
+	// name(a, ...) as a goal, when name is a custom event (an `on name:` handler): event/send with its values.
+	Pair<int, Exits> send_event(const P &p_name, const P &p_args);
+
+	// A statement with a shape in the library: word input, then its alternatives (| goals ...) or its block (: goals).
+	Pair<int, Exits> shaped(const String &p_op, const Shape &p_shape, const LocalVector<P> &p_it);
+
+	// A goal that is none of KHR_interactivity's statements, from khr_goal.
+	static constexpr int NOT_KHR = -2;
+	Pair<int, Exits> khr_goal(const P &p_g);
+
 	Pair<int, Exits> goal(const P &p_g) {
 		auto &it = p_g->kids;
 		const P &x = it[0];
 		auto is = [&](size_t p_k, Node::K p_kind, const char *p_t = nullptr) {
 			return p_k < it.size() && it[p_k]->k == p_kind && (!p_t || it[p_k]->t == p_t);
 		};
-		// a == b (keywords first: `if a == b`, `while a == b` and `switch` are not guards)
-		const bool keyword = x->k == Node::ID && (x->t == "if" || x->t == "while" || x->t == "switch");
+		// a == b (keywords first: `branch a == b`, `while a == b` and `switch` are not guards)
+		const bool keyword = word(it, 0, "flow/branch") || word(it, 0, "flow/while") || word(it, 0, "flow/switch");
 		if (!keyword) {
 			for (size_t k = 1; k + 1 < it.size(); k++) {
 				if (it[k]->k == Node::OP && it[k]->t == "==") {
@@ -588,18 +694,9 @@ struct Translator {
 				}
 			}
 		}
-		// v := e
-		if (it.size() >= 3 && is(0, Node::ID) && is(1, Node::OP, ":=")) {
-			const int *v = khr_vars.getptr(x->t);
-			if (!v) {
-				fail(x->line, x->col, "'" + x->t + "' is not a variable declared with var");
-			}
-			String e = expr(it, 2, it.size());
-			const String idx = itos(*v);
-			int n = graph_builder->node(graph_builder->decl("variable/set"),
-					",\"configuration\":{\"variables\":{\"value\":[" + idx + "]}},\"values\":{" + q(idx) + ":" +
-							e + "}");
-			return { n, { { n, "out" } } };
+		// KHR_interactivity's statements, from the standard library (vsrel_interactivity.h)
+		if (auto r = khr_goal(p_g); r.first != NOT_KHR) {
+			return r;
 		}
 		if (is(0, Node::ID, "conde")) {
 			if (it.size() != 2 || it[1]->k != Node::ALTS) {
@@ -642,118 +739,19 @@ struct Translator {
 			scopes.pop_back();
 			return r;
 		}
-		if (is(0, Node::ID, "if")) {
-			if (it.back()->k != Node::ALTS || it.back()->kids.is_empty() || it.back()->kids.size() > 2) {
-				fail(x->line, x->col, "if condition | then | else");
-			}
-			String c = expr(it, 1, it.size() - 1);
-			int br = graph_builder->node(graph_builder->decl("flow/branch"), ",\"values\":{\"condition\":" + c + "}");
-			Exits ex;
-			const char *sock[2] = { "true", "false" };
-			for (size_t k = 0; k < it.back()->kids.size(); k++) {
-				auto [h, e] = goals(it.back()->kids[k]);
-				graph_builder->flows[br][sock[k]] = h;
-				ex.append_array(e);
-			}
-			if (it.back()->kids.size() == 1) {
-				ex.push_back({ br, "false" });
-			}
-			return { br, ex };
-		}
-		if (is(0, Node::ID, "while")) {
-			if (it.size() < 3 || it.back()->k != Node::BLOCK) {
-				fail(x->line, x->col, "while condition: goals");
-			}
-			String c = expr(it, 1, it.size() - 1);
-			int w = graph_builder->node(graph_builder->decl("flow/while"), ",\"values\":{\"condition\":" + c + "}");
-			auto [h, e] = goals(it.back());
-			(void)e;
-			graph_builder->flows[w]["loopBody"] = h;
-			return { w, { { w, "completed" } } };
-		}
-		if (is(0, Node::ID, "switch")) {
-			if (it.size() < 3 || it.back()->k != Node::ALTS) {
-				fail(x->line, x->col, "switch value | case: goals | else: goals");
-			}
-			String sel = expr(it, 1, it.size() - 1);
-			String cases;
-			Exits ex;
-			LocalVector<Pair<String, P>> arms;
-			LocalVector<String> seen_cases;
-			for (auto &arm : it.back()->kids) {
-				if (arm->kids.size() != 1 || arm->kids[0]->kids.size() != 2 || arm->kids[0]->kids[1]->k != Node::BLOCK) {
-					fail(arm->line, arm->col, "a case is | number: goals or | else: goals");
-				}
-				const P &label = arm->kids[0]->kids[0];
-				if (label->k == Node::ID && label->t == "else") {
-					arms.push_back({ "default", arm->kids[0]->kids[1] });
-				} else if (label->k == Node::NUM && label->t.find_char('.') == -1) {
-					if (has(seen_cases, label->t)) {
-						fail(label->line, label->col, "case " + label->t + " is defined twice");
-					}
-					arms.push_back({ label->t, arm->kids[0]->kids[1] });
-					seen_cases.push_back(label->t);
-					cases += (cases.is_empty() ? "" : ",") + label->t;
-				} else {
-					fail(label->line, label->col, "a case is an integer or else");
-				}
-			}
-			int sw = graph_builder->node(graph_builder->decl("flow/switch"),
-					",\"configuration\":{\"cases\":{\"value\":[" + cases +
-							"]}},\"values\":{\"selection\":" + sel + "}");
-			// A switch must cover the no-matching-case: `else` is required, exactly once, and last.
-			int nelse = 0;
-			for (auto &[id, blk] : arms) {
-				auto [h, e] = goals(blk);
-				graph_builder->flows[sw][id] = h;
-				ex.append_array(e);
-				if (id == "default") {
-					if (nelse) {
-						fail(x->line, x->col, "a switch has at most one else; it must be last");
-					}
-					nelse++;
-				}
-			}
-			if (!nelse) {
-				fail(x->line, x->col, "a switch must have | else: goals to cover the no-matching case");
-			}
-			return { sw, ex };
-		}
-		if (it.size() == 2 && is(0, Node::ID, "log") && is(1, Node::PARENS)) {
-			if (it[1]->kids.size() != 1 || it[1]->kids[0]->kids.size() != 1 || it[1]->kids[0]->kids[0]->k != Node::STR) {
-				fail(x->line, x->col, "log(\"text {name}\")");
-			}
-			const String msg = it[1]->kids[0]->kids[0]->t;
-			String vals;
-			RBMap<String, bool> seen;
-			for (int k = 0; k < msg.length(); k++) {
-				if (msg[k] == '{') {
-					int c = msg.find_char('}', k);
-					if (c == -1) {
-						break;
-					}
-					String name = msg.substr(k + 1, c - k - 1);
-					if (seen[name]) {
-						continue;
-					}
-					seen[name] = true;
-					auto id = memnew(Node);
-					id->k = Node::ID;
-					id->t = name;
-					id->line = x->line;
-					id->col = x->col;
-					vals += (vals.is_empty() ? "" : ",") + q(name) + ":" + lookup(id);
-				}
-			}
-			int n = graph_builder->node(graph_builder->decl("debug/log"),
-					",\"configuration\":{\"severity\":{\"value\":[0]},\"message\":{\"value\":[" + q(msg) +
-							"]}}" + (vals.is_empty() ? "" : ",\"values\":{" + vals + "}"));
-			return { n, { { n, "out" } } };
-		}
 		if (it.size() == 2 && is(0, Node::ID) && is(1, Node::PARENS)) {
+			// One namespace: name(a, ...) as a goal applies a relation or sends a custom event.
 			const RelInfo *r = rels.getptr(x->t);
+			if (!r && custom_events.has(x->t)) {
+				return send_event(x, it[1]);
+			}
 			if (!r) {
-				fail(x->line, x->col, "'" + x->t + "' is not a relation");
+				for (const auto &entry : std_ops) {
+					if (entry.first == x->t || entry.first.substr(entry.first.find_char('/') + 1) == x->t) {
+						fail(x->line, x->col, "'" + x->t + "' is an operation, which gives a value: write it where a value goes");
+					}
+				}
+				fail(x->line, x->col, "'" + x->t + "' is not a relation or an event (on " + x->t + ":); a goal calls one of those");
 			}
 			if (it[1]->kids.size() != r->params.size()) {
 				fail(x->line, x->col, x->t + " takes " + itos(r->params.size()) + " arguments");
@@ -767,7 +765,7 @@ struct Translator {
 					",\"configuration\":{\"event\":{\"value\":[" + itos(r->event) + "]}},\"values\":{" + vals + "}");
 			return { n, { { n, "out" } } };
 		}
-		fail(x->line, x->col, "not a goal: expected a == b, conde, fresh, if, log(...), name(...) or v := e");
+		fail(x->line, x->col, "not a goal: expected a == b, conde, fresh, let, sequence, branch, log(...), name(...), v := e, delay seconds or pointer type \"path\" := e");
 	}
 
 	void begin_graph(GraphB &p_g) {
@@ -801,7 +799,24 @@ struct Translator {
 		return gb.json();
 	}
 
+	// KHR_interactivity's handlers: khr_scan finds them and numbers the custom events after the relations; khr_build
+	// builds the tick and each handler once on start has declared the variables.
+	void khr_scan(const LocalVector<P> &p_doc, int next_event, LocalVector<P> &handlers);
+	void khr_build(GraphB &all, int next_event, const P &tick_group, const LocalVector<P> &handlers);
+
 	String translate(const LocalVector<P> &p_doc) {
+		read_std();
+		// top-level lets, compiled where first used
+		for (auto &g : p_doc) {
+			auto &it = g->kids;
+			if (it.size() >= 4 && it[0]->k == Node::ID && it[0]->t == "let" && it[1]->k == Node::ID && it[2]->k == Node::OP &&
+					it[2]->t == "=") {
+				if (top_lets.has(it[1]->t)) {
+					fail(g->line, g->col, "let " + it[1]->t + " is defined twice");
+				}
+				top_lets[it[1]->t] = g;
+			}
+		}
 		// relations first, so any entry can call any relation
 		int next_event = 0;
 		P tick_group = nullptr;
@@ -832,10 +847,13 @@ struct Translator {
 				if (rels.has(it[k + 1]->t)) {
 					fail(g->line, g->col, "relation " + it[k + 1]->t + " is defined twice");
 				}
+				if (top_lets.has(it[k + 1]->t)) {
+					fail(g->line, g->col, "relation " + it[k + 1]->t + " has the name of a let: one name, one meaning");
+				}
 				rels[it[k + 1]->t] = ri;
 			}
 			if (it[k]->k == Node::ID && it[k]->t == "on" && it.size() > k + 1 &&
-					it[k + 1]->k == Node::ID && it[k + 1]->t == "tick") {
+					handler(it[k + 1], "event/onTick")) {
 				if (has_tick) {
 					fail(g->line, g->col, "a file has at most one on tick");
 				}
@@ -843,12 +861,9 @@ struct Translator {
 				tick_group = g;
 			}
 		}
-		if (has_tick) {
-			tick_event = next_event;
-			if (rels.has("tick")) {
-				fail(tick_group->line, tick_group->col, "tick is reserved for the on tick entry");
-			}
-		}
+		// KHR_interactivity's handlers: on select, on tick and on name (vsrel_interactivity.h).
+		LocalVector<P> handlers;
+		khr_scan(p_doc, next_event, handlers);
 		// One graph: each relation is a custom event with its event/receive, the program an event/onStart.
 		String main_graph;
 		int mains = 0;
@@ -877,8 +892,11 @@ struct Translator {
 				(void)ex;
 				continue;
 			}
-			if (head->k == Node::ID && head->t == "on" && it.size() > 1 && it[1]->k == Node::ID &&
-					it[1]->t == "tick") {
+			if (head->k == Node::ID && head->t == "on" && it.size() > 1 && !handler(it[1], "event/onStart") &&
+					!handler(it[1], "event/onTick")) {
+				continue; // a handler: compiled after on start, which declares the variables
+			}
+			if (head->k == Node::ID && head->t == "on" && it.size() > 1 && handler(it[1], "event/onTick")) {
 				if (it.size() != 3 || it[2]->k != Node::BLOCK) {
 					fail(head->line, head->col, "on tick: goals");
 				}
@@ -912,7 +930,7 @@ struct Translator {
 					}
 					body = it[a + 1];
 				} else {
-					if (it.size() != 3 || it[1]->k != Node::ID || it[1]->t != "start" || it[2]->k != Node::BLOCK) {
+					if (it.size() != 3 || !handler(it[1], "event/onStart") || it[2]->k != Node::BLOCK) {
 						fail(head->line, head->col, "on start: goals");
 					}
 					answers = 1;
@@ -933,8 +951,11 @@ struct Translator {
 						if (khr_vars.has(v[1]->t)) {
 							fail(gg->line, gg->col, "var " + v[1]->t + " is declared twice");
 						}
+						if (rels.has(v[1]->t) || custom_events.has(v[1]->t) || top_lets.has(v[1]->t)) {
+							fail(gg->line, gg->col, "var " + v[1]->t + " has the name of a relation, an event or a let: one name, one meaning");
+						}
 						khr_vars[v[1]->t] = (int)gb.variables.size();
-						gb.variables.push_back("{\"type\":" + itos(t) + ",\"value\":[" + val->t + "]}");
+						gb.variables.push_back("{\"name\":" + q(v[1]->t) + ",\"type\":" + itos(t) + ",\"value\":[" + val->t + "]}");
 					} else {
 						blk->kids.push_back(gg);
 					}
@@ -957,31 +978,22 @@ struct Translator {
 				}
 				continue;
 			}
-			fail(g->line, g->col, "a top-level group is relation, tabled relation, run or on start");
+			if (head->k == Node::ID && head->t == "let") {
+				continue;
+			}
+			fail(g->line, g->col, "a top-level group is let, relation, tabled relation, run, on start or on a handler");
 		}
-		if (has_tick) {
-			auto &it = tick_group->kids;
-			GraphB &gb = all;
-			begin_scope();
-			// Relation events were emitted above in pre-scanned order; append the tick at its assigned index.
-			gb.events.push_back("{\"id\":\"tick\",\"values\":{\"dt\":{\"type\":1},\"t\":{\"type\":1}}}");
-			int recv = gb.node(gb.decl("event/receive"),
-					",\"configuration\":{\"event\":{\"value\":[" + itos(tick_event) + "]}}");
-			scopes.back()["dt"] = "{\"node\":" + itos(recv) + ",\"socket\":\"dt\"}";
-			scopes.back()["t"] = "{\"node\":" + itos(recv) + ",\"socket\":\"t\"}";
-			auto [h, ex] = goals(it[2]);
-			gb.flows[recv]["out"] = h;
-			(void)ex;
-		}
-		if (mains != 1) {
-			fail(1, 1, "a file holds exactly one run or on start");
+		khr_build(all, next_event, tick_group, handlers);
+		// One run or on start; a file of handlers alone (on select, on tick, on name) needs neither.
+		if (mains > 1 || (mains == 0 && handlers.is_empty() && !has_tick)) {
+			fail(1, 1, "a file holds exactly one run or on start, or handlers alone");
 		}
 		all.finish();
 		main_graph = all.json();
 		graphs[0] = main_graph;
 		// The extension appears only when one of its operations is used, and never in extensionsRequired:
 		// a viewer with KHR_interactivity alone must lower or bake its operations.
-		bool ours = !rels.is_empty() || has_tick;
+		bool ours = !rels.is_empty();
 		for (auto &gj : graphs) {
 			ours |= gj.find("VSEKAI_interactivity_relations") != -1;
 		}
@@ -993,7 +1005,8 @@ struct Translator {
 			graph_property = ",\"graph\":" + itos(graphs.size() - 1);
 			graphs[0] = fallback_graph();
 		}
-		String used = ours ? "[\"KHR_interactivity\",\"VSEKAI_interactivity_relations\"]" : "[\"KHR_interactivity\"]";
+		String used = String("[\"KHR_interactivity\"") + (selects ? ",\"KHR_node_selectability\"" : "") +
+				(ours ? ",\"VSEKAI_interactivity_relations\"]" : "]");
 		String out = "{\"asset\":{\"version\":\"2.0\"},\"extensionsUsed\":" + used + ",\"extensions\":{";
 		if (ours) {
 			String members = answers != 1 ? ",\"answers\":" + itos(answers) : "";
@@ -1007,6 +1020,7 @@ struct Translator {
 		return out + "]}}}";
 	}
 };
+#include "vsrel_interactivity.h"
 } // namespace
 
 bool vsrel_to_json(const String &p_source, String &r_json, VkrErrorText &r_error, const LocalVector<String> *p_baked) {
@@ -1022,6 +1036,37 @@ bool vsrel_to_json(const String &p_source, String &r_json, VkrErrorText &r_error
 }
 
 #ifdef VSREL_MAIN
+// A source's tokens as std/shrubbery.vsrel's lex gives them: ((kind (code ...) line column first-on-line) ...).
+static String tokens_text(const LocalVector<Tok> &p_tokens) {
+	static const char *const kinds[] = { "id", "num", "str", "op", "open", "close", "comma", "colon", "bar", "end" };
+	String r = "(";
+	for (size_t k = 0; k < p_tokens.size(); k++) {
+		const Tok &t = p_tokens[k];
+		String codes;
+		for (int j = 0; j < t.t.length(); j++) {
+			codes += (j ? " " : "") + itos((unsigned char)t.t[j]);
+		}
+		r += String(k ? " " : "") + "(" + kinds[t.k] + " (" + codes + ") " + itos(t.line) + " " + itos(t.col) + " " + (t.bol ? "true" : "false") + ")";
+	}
+	return r + ")";
+}
+
+// A source's shrubbery tree as an S-expression, its tokens, or an S-expression read and written again.
+static bool sexp_text(bool p_shrubbery, const String &p_source, String &r_text, VkrErrorText &r_error, bool p_tokens = false) {
+	VKR_TRY(r_error);
+	if (p_tokens) {
+		r_text = tokens_text(lex(p_source)) + "\n";
+	} else if (p_shrubbery) {
+		Reader reader(p_source);
+		r_text = shrubbery_sexp(reader.document()) + "\n";
+	} else {
+		int at = 0;
+		r_text = sexp_print(sexp_read(p_source, at)) + "\n";
+	}
+	VKR_END_TRY();
+	return true;
+}
+
 int main(int p_argc, char **p_argv) {
 	// --bake <answers.txt>: the compatibility profile's fallback, from a run's output (lines of "--" separate answers).
 	LocalVector<String> baked;
@@ -1047,8 +1092,23 @@ int main(int p_argc, char **p_argv) {
 		p_argv += 2;
 		p_argc -= 2;
 	}
+	// --shrubbery: the source's shrubbery tree as an S-expression; --sexp: an S-expression read and written again.
+	if (p_argc == 4 && (String(p_argv[1]) == "--shrubbery" || String(p_argv[1]) == "--sexp" || String(p_argv[1]) == "--tokens")) {
+		LocalVector<char> bytes;
+		if (!read_file(p_argv[2], bytes)) {
+			fprintf(stderr, "vsrel_to_json: cannot read %s\n", p_argv[2]);
+			return 2;
+		}
+		String text;
+		VkrErrorText error;
+		if (!sexp_text(String(p_argv[1]) == "--shrubbery", String(bytes.ptr(), (int)bytes.size()), text, error, String(p_argv[1]) == "--tokens")) {
+			fprintf(stderr, "%s:%s\n", p_argv[2], error.text);
+			return 1;
+		}
+		return write_file(p_argv[3], text.get_data(), text.length()) ? 0 : 2;
+	}
 	if (p_argc != 3) {
-		fprintf(stderr, "usage: vsrel_to_json [--bake <answers.txt>] <in.vsrel> <out.json>\n");
+		fprintf(stderr, "usage: vsrel_to_json [--bake <answers.txt>] <in.vsrel> <out.json> | --shrubbery|--tokens <in.vsrel> <out.sexp> | --sexp <in.sexp> <out.sexp>\n");
 		return 2;
 	}
 	LocalVector<char> bytes;

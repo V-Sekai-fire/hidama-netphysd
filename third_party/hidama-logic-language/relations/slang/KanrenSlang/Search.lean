@@ -364,12 +364,87 @@ def copyTermF :=
           sp ≔ sp + 2])] [],
       H (v "hole") ≔ r],
     ret (H ROOT)]
+/-- The call trie: a table is found by its key's words `[rel, length, key...]`, a trie level a word. A trie node is
+    `[entry, map]`; a map is an array-mapped trie on the word's bits, 5 bits a level for 7 levels, each node
+    `[bitmap, child...]` with a child a set bit, found by counting the bits below it: no hashing. A child at the
+    last level is a trie node, or `-e` for a leaf: the table `e`, whose key copy holds the words below it, so a key
+    costs nodes only where it shares words with another (lazy expansion). A lookup reads each word of the key once,
+    whatever the number of tables. Tables only grow until the heap is reset, so nodes grow in place. The root is
+    `R 35`, cleared when the tables (`R 3`) are. -/
+def amtIdx (w l : E) : E := c "int" [band (.bin ">>" (c "uint" [w]) (c "uint" [5 * l])) (v "31u")]
+def amtBelow (bm ix : E) : E :=
+  c "int" [c "countbits" [band (c "uint" [bm]) (.bin "-" (.bin "<<" (v "1u") (c "uint" [ix])) (v "1u"))]]
+def amtHas (bm ix : E) : E := band (.bin ">>" (c "uint" [bm]) (c "uint" [ix])) (v "1u") !=? v "0u"
+def amtLacks (bm ix : E) : E := band (.bin ">>" (c "uint" [bm]) (c "uint" [ix])) (v "1u") =? v "0u"
+/-- Word `j` of the key in `K` of relation `rel`, and of table `e`'s key. -/
+def qwordF := fn "qword" [p "rel", p "j"] [
+  when (v "j" =? 0) [ret (v "rel")], when (v "j" =? 1) [ret (R 4)], ret (K (v "j" - 2))]
+def ewordF := fn "eword" [p "e", p "j"] [
+  when (v "j" =? 0) [ret (H (v "e"))], when (v "j" =? 1) [ret (H (v "e" + 3))], ret (H (H (v "e" + 2) + v "j" - 2))]
+/-- The child of trie node `t` for word `w`: a trie node, `-e` a leaf, or 0. -/
+def trieGetF :=
+  let a := v "a"; let l := v "l"; let ix := v "ix"; let bm := v "bm"
+  fn "trie_get" [p "t", p "w"] [
+    int "a" (H (v "t" + 1)), int "l" 0,
+    loop (l <? 7 &&? a !=? 0) [
+      int "ix" (amtIdx (v "w") l), int "bm" (H a),
+      when (amtLacks bm ix) [ret 0],
+      a ≔ H (a + 1 + amtBelow bm ix), l ≔ l + 1],
+    ret a]
+/-- The address of trie node `t`'s child slot for word `w`, its map grown to have one (the slot then holds 0). -/
+def trieSlotF :=
+  let slot := v "slot"; let a := v "a"; let l := v "l"; let ix := v "ix"; let bm := v "bm"; let pos := v "pos"
+  let n := v "n"; let na := v "na"; let i := v "i"
+  fn "trie_slot" [p "t", p "w"] [
+    int "slot" (v "t" + 1), int "l" 0,
+    loop (l <? 7 &&? ok0) [
+      int "a" (H slot), int "ix" (amtIdx (v "w") l), int "bm" (tern (a =? 0) 0 (H a)), int "pos" (amtBelow bm ix),
+      iff (a !=? 0 &&? amtHas bm ix) [slot ≔ a + 1 + pos] [
+        int "n" (c "int" [c "countbits" [c "uint" [bm]]]), int "na" (c "alloc" [n + 2]),
+        H na ≔ c "int" [.bin "|" (c "uint" [bm]) (.bin "<<" (v "1u") (c "uint" [ix]))],
+        int "i" 0, loop (i <? pos &&? ok0) [H (na + 1 + i) ≔ H (a + 1 + i), i ≔ i + 1],
+        H (na + 1 + pos) ≔ 0,
+        loop (i <? n &&? ok0) [H (na + 2 + i) ≔ H (a + 1 + i), i ≔ i + 1],
+        H slot ≔ na, slot ≔ na + 1 + pos],
+      l ≔ l + 1],
+    ret slot]
+def trieNodeNewF := fn "trie_node" [] [int "t" (c "alloc" [2]), H (v "t") ≔ 0, H (v "t" + 1) ≔ 0, ret (v "t")]
+/-- The table of the key in `K` (length `R 4`) of relation `rel`, or 0. -/
+def keyNodeF :=
+  let t := v "t"; let j := v "j"
+  fn "key_node" [p "rel"] [
+    when (R 35 =? 0) [ret 0],
+    int "t" (R 35), int "j" 0,
+    loop (t >? 0 &&? j <? R 4 + 2) [t ≔ c "trie_get" [t, c "qword" [v "rel", j]], j ≔ j + 1],
+    when (t >? 0 ||? t =? 0) [ret 0],
+    int "e" (0 - t),
+    iff (H (v "e") =? v "rel" &&? c "key_eq" [H (v "e" + 2), H (v "e" + 3)] =? 1) [ret (v "e")] [ret 0]]
+/-- Table `e`, whose key is the one in `K` of relation `rel` and in no table yet, put in the trie. -/
+def keyPutF :=
+  let t := v "t"; let j := v "j"; let slot := v "slot"; let ch := v "ch"; let f := v "f"; let wq := v "wq"
+  let wf := v "wf"; let go := v "go"
+  fnv "key_put" [p "rel", p "e"] [
+    when (R 35 =? 0) [R 35 ≔ c "trie_node" []],
+    int "t" (R 35), int "j" 0, int "go" 1,
+    loop (go =? 1 &&? ok0) [
+      int "slot" (c "trie_slot" [t, c "qword" [v "rel", j]]), int "ch" (H slot),
+      cond [
+        (ch =? 0, [H slot ≔ 0 - v "e", go ≔ 0]),
+        (ch >? 0, [t ≔ ch, j ≔ j + 1])]
+        -- a leaf with another key: expand the words both keys share, then a leaf for each where they differ
+        [int "f" (0 - ch), j ≔ j + 1, int "nt" (c "trie_node" []), H slot ≔ v "nt", t ≔ v "nt",
+         loop (go =? 1 &&? ok0) [
+           int "wq" (c "qword" [v "rel", j]), int "wf" (c "eword" [f, j]),
+           iff (wq =? wf) [
+             int "s2" (c "trie_slot" [t, wq]), int "n2" (c "trie_node" []), H (v "s2") ≔ v "n2", t ≔ v "n2", j ≔ j + 1]
+             [int "s1" (c "trie_slot" [t, wf]), H (v "s1") ≔ 0 - f,
+              int "s3" (c "trie_slot" [t, wq]), H (v "s3") ≔ 0 - v "e", go ≔ 0]]]],
+    retv]
 def tableFindF :=
-  let e := v "e"
   fn "table_find" [p "rel", p "args", p "n", p "s"] [
-    run (c "key_args" [v "args", v "n", v "s"]), int "e" (R 3),
-    loop (e !=? 0) [when (H e =? v "rel" &&? c "key_eq" [H (e + 2), H (e + 3)] =? 1) [ret e], e ≔ H (e + 9)],
-    ret 0]
+    run (c "key_args" [v "args", v "n", v "s"]),
+    when (R 3 =? 0) [R 35 ≔ 0],
+    ret (c "key_node" [v "rel"])]
 
 -- waiting streams: consumers suspended on a table until it grows
 def wait1F :=
@@ -580,7 +655,7 @@ def whnfF :=
                 H (r + 3) ≔ v "(-1)", cur ≔ r] ([
                 int "e2" (c "alloc" [10]), H e2 ≔ rel, H (e2 + 1) ≔ np, int "kk" (c "key_copy" []), H (e2 + 2) ≔ kk,
                 H (e2 + 3) ≔ R 4, H (e2 + 4) ≔ 0, H (e2 + 5) ≔ 0, H (e2 + 6) ≔ 0, H (e2 + 7) ≔ 0, H (e2 + 8) ≔ 0,
-                H (e2 + 9) ≔ R 3, R 3 ≔ e2] ++ frameFill ++ [
+                H (e2 + 9) ≔ R 3, R 3 ≔ e2, run (c "key_put" [rel, e2])] ++ frameFill ++ [
                 int "m" (c "sn" [sMASTER]), int "ct" (c "eval" [body, f, st]), H (m + 2) ≔ ct, H (m + 6) ≔ e2,
                 H (m + 5) ≔ args, cur ≔ m])]
               (frameFill ++ [cur ≔ c "eval" [body, f, st]])])]
@@ -723,6 +798,6 @@ def searchModule : SlangShaderModule :=
   { globals := ["W", "H", "R", "S", "C", "EV", "K", "KV", "MP", "OC", "B", "RS", "CP", "TR"].zipIdx.map fun (n, k) => bnd k n
     functions := [dieF, allocF, mkF, ld64F, st64F, ldfF, stfF, rerootF, walkF, extF, occursF, unifyF, konstF, konstSharedF, instF, skipTermF,
       skipGoalF, snF, cpF, unitF, mplusF, bindF, immF, dupStateF, withSubF, kputF, keyTermF, keyArgsF, keyEqF,
-      keyCopyF, copyTermF, tableFindF, wait1F, waitResumeF, waitMergeF, waitMapF, arithF, evalF, whnfF, pushF, dfsF, mainF ()] }
+      keyCopyF, copyTermF, qwordF, ewordF, trieGetF, trieSlotF, trieNodeNewF, keyNodeF, keyPutF, tableFindF, wait1F, waitResumeF, waitMergeF, waitMapF, arithF, evalF, whnfF, pushF, dfsF, mainF ()] }
 
 end KanrenSlang.Search

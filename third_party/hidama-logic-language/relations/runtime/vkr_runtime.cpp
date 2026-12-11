@@ -158,8 +158,12 @@ static void die(const char *p_why) {
 	vkr_exit(2);
 }
 
-/* ---- the kernel's buffers (see Search.lean) ---- */
-#define HEAP_WORDS (12u << 20)
+/* ---- the kernel's buffers (see Search.lean) ----
+ * A guest fits in 128 MiB on FlowRV, as the OpenUSD guest (usd.elf) does: the heap takes 96 MiB, the other buffers
+ * 15.5 MiB (10 to 100 times what the tests use at most, notes/bootstrap.md), and the rest is left to the code and the
+ * program. A full buffer stops the run with "memory", so a program that needs more is cut into pieces by its driver,
+ * never given more. */
+#define HEAP_WORDS (24u << 20)
 #define KEEP_WORDS (1u << 19)
 #define RESERVED 65536u
 #define HEAP_BASE (RESERVED + 2 * KEEP_WORDS)
@@ -171,11 +175,15 @@ enum { TV = 1,
 	TN,
 	TP };
 #define NILT 16
-#define BIND_WORDS (1u << 23)
+#define BIND_WORDS (1u << 20)
 #define EMPTY_VERSION 40
-static int32_t H[HEAP_WORDS], R[64], S_[1 << 20], C_[1 << 21], EV[1 << 18], K_[1 << 18], KV[1024], MP[8192], OC[1 << 20];
-static int32_t B_[BIND_WORDS], RS[1 << 20]; /* the bindings of the root version, and reroot's stack */
-static int32_t CP_[6 << 20], TR_[BIND_WORDS]; /* depth-first mode: choice points (6 words each) and the trail */
+static int32_t H[HEAP_WORDS], R[64], S_[1 << 18], C_[1 << 18], EV[1 << 16], K_[1 << 16], KV[1024], MP[8192], OC[1 << 18];
+static int32_t B_[BIND_WORDS], RS[1 << 18]; /* the bindings of the root version, and reroot's stack */
+static int32_t CP_[6 << 17], TR_[BIND_WORDS]; /* depth-first mode: choice points (6 words each) and the trail */
+static_assert(sizeof H + sizeof R + sizeof S_ + sizeof C_ + sizeof EV + sizeof K_ + sizeof KV + sizeof MP + sizeof OC +
+						sizeof B_ + sizeof RS + sizeof CP_ + sizeof TR_ <=
+				112u << 20,
+		"the runtime's buffers leave 16 MiB of a 128 MiB guest to its code and program");
 static GlobalParams_0 G;
 static const char *const why[] = { "", "memory", "budget", "bytecode", "stream", "tabled term" };
 static void kernel(int p_cmd) {

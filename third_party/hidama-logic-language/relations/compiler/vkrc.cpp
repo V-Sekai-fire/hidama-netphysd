@@ -357,6 +357,10 @@ struct Compiler {
 	}
 
 	// ---- values: each evaluation of a value node is a site with its own slots ----
+	// relation()'s entry, besides a custom event's index: the default graph's event/onStart, or its event/onTick.
+	static constexpr int START = -1, TICK = -2;
+	inline static const std::vector<std::string> TICK_VALUES{ "timeSinceLastTick", "timeSinceStart" };
+
 	Words value(uint32_t p_n, const std::string &p_socket, Words &p_goals) {
 		const std::string op = op_of(p_n);
 		if (khr_only && is_ours(p_n)) {
@@ -367,14 +371,13 @@ struct Compiler {
 			if (op == "match/fresh") {
 				return { T_SLOT, it->second[0] };
 			}
-			const J &ev = graph->at("events").a.at(cfg_int(nodes().a[p_n], "event"));
-			auto keys = sorted_keys(ev.get("values"));
+			auto keys = op == "event/onTick" ? TICK_VALUES : sorted_keys(graph->at("events").a.at(cfg_int(nodes().a[p_n], "event")).get("values"));
 			for (size_t i = 0; i < keys.size(); i++) {
 				if (keys[i] == p_socket) {
 					return { T_SLOT, it->second[i] };
 				}
 			}
-			fail("event/receive has no value socket \"" + p_socket + "\"");
+			fail(op + " has no value socket \"" + p_socket + "\"");
 		}
 		if (op == "type/tuple") {
 			Words w{ T_PAIR };
@@ -838,7 +841,7 @@ struct Compiler {
 			arms.push_back(conj(none, flow(p_n, "default")));
 			return conj(pre, fold(G_DISJ, std::move(arms), G_FAIL));
 		}
-		if (op == "event/onStart" || op == "event/receive") {
+		if (op == "event/onStart" || op == "event/receive" || op == "event/onTick") {
 			r_next = out(p_n, "out");
 			return {};
 		}
@@ -887,7 +890,10 @@ struct Compiler {
 		std::vector<uint32_t> entries;
 		for (uint32_t n = 0; n < ns.a.size(); n++) {
 			const std::string op = op_of(n);
-			if (p_event < 0 && op == "event/onStart") {
+			if (p_event == START && op == "event/onStart") {
+				entries.push_back(n);
+			}
+			if (p_event == TICK && op == "event/onTick") {
 				entries.push_back(n);
 			}
 			if (p_event >= 0 && op == "event/receive" && cfg_int(ns.a[n], "event") == p_event) {
@@ -895,6 +901,19 @@ struct Compiler {
 			}
 		}
 		p_params = 0;
+		if (p_event == TICK) {
+			// The tick relation's parameters are event/onTick's outputs, in name order: timeSinceLastTick (the
+			// runtime's dt), then timeSinceStart (its t).
+			if (entries.size() != 1) {
+				fail("the tick needs exactly one event/onTick");
+			}
+			std::vector<uint32_t> s;
+			for (size_t i = 0; i < TICK_VALUES.size(); i++) {
+				s.push_back(slots++);
+			}
+			fixed[entries[0]] = s;
+			p_params = (uint32_t)TICK_VALUES.size();
+		}
 		if (p_event >= 0) {
 			if (entries.size() != 1) {
 				fail("relation event " + std::to_string(p_event) + " needs exactly one event/receive");
@@ -923,7 +942,7 @@ struct Compiler {
 			}
 		}
 		Words init;
-		if (p_event < 0) {
+		if (p_event == START) {
 			if (const J *vars = graph->get("variables")) {
 				for (uint32_t v = 0; v < vars->a.size(); v++) {
 					const J *val = vars->a[v].get("value");
@@ -974,7 +993,7 @@ struct Compiler {
 		for (uint32_t e : entries) {
 			gs.push_back(run(e));
 		}
-		if (p_event < 0 && entries.empty()) {
+		if (p_event == START && entries.empty()) {
 			fail("the default graph has no event/onStart");
 		}
 		return conj(init, fold(G_CONJ, std::move(gs), G_SUCCEED));
@@ -1013,13 +1032,21 @@ static std::vector<uint32_t> compile(const std::string &p_text) {
 				c.rel_event[p.rels.size()] = e;
 				c.rel_tabled.resize(p.rels.size() + 1);
 				c.rel_tabled[p.rels.size()] = !plant_untabled; // every relation is tabled
-				if (evs->a[e].at("id").s == "tick") {
-					if (tick_rel != VKR_NONE) {
-						fail("the relational graph has more than one tick event");
-					}
-					tick_rel = c.rel_index[e];
-					c.rel_tabled[tick_rel] = false;
-				}
+				p.rels.emplace_back();
+			}
+		}
+	}
+	// The tick: the default graph's event/onTick, an untabled relation that may log and set, which the resident
+	// runtime calls on each tick.
+	{
+		const J &g = khr.at("graphs").a.at(main_graph);
+		for (const J &n : g.at("nodes").a) {
+			const J &decl = g.at("declarations").a.at((uint32_t)n.at("declaration").n);
+			if (decl.at("op").s == "event/onTick" && tick_rel == VKR_NONE) {
+				tick_rel = (uint32_t)p.rels.size();
+				c.rel_event.resize(tick_rel + 1);
+				c.rel_tabled.resize(tick_rel + 1);
+				c.rel_tabled[tick_rel] = false;
 				p.rels.emplace_back();
 			}
 		}
@@ -1029,7 +1056,9 @@ static std::vector<uint32_t> compile(const std::string &p_text) {
 	for (uint32_t r = 0; r < named; r++) {
 		uint32_t params = 0;
 		std::string effect;
-		bodies[r] = c.relation(main_graph, r == 0 ? -1 : (int)c.rel_event[r], params, effect);
+		bodies[r] = c.relation(main_graph, r == 0 ? Compiler::START : r == tick_rel ? Compiler::TICK
+																					: (int)c.rel_event[r],
+				params, effect);
 
 		p.rels[r].params = params;
 		p.rels[r].slots = c.slots;

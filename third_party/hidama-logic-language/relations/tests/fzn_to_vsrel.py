@@ -123,7 +123,7 @@ class Out:
         x = x.strip()
         if x in self.fz.vars: return 'x_' + x
         if x in self.fz.params and not isinstance(self.fz.params[x], list): return self.term(self.fz.params[x])
-        if re.match(r'-?\d+$', x): return x if not x.startswith('-') else '(0 - %s)' % x[1:]
+        if re.match(r'-?\d+$', x): return x if not x.startswith('-') else 'sub(0, %s)' % x[1:]
         if x in ('true', 'false'): return x
         raise Unsupported('term ' + x)
 
@@ -133,7 +133,7 @@ class Out:
         """An int term usable on the right of ==: negative literals are computed into a temporary."""
         x = x.strip()
         if re.match(r'-\d+$', x):
-            t = self.tmp(); self.emit(ind, '%s == 0 - %s' % (t, x[1:])); return t, ind
+            t = self.tmp(); self.emit(ind, '%s == sub(0, %s)' % (t, x[1:])); return t, ind
         return self.term(x), ind
 
     def lin(self, ind, coefs, xs):
@@ -144,15 +144,15 @@ class Out:
             t = self.tmp()
             pass
             xv, ind = self.num(ind, x)
-            if a == '1': self.emit(ind, '%s == %s + 0' % (t, xv))
-            elif a.startswith('-'): self.emit(ind, '%s == 0 - %s * %s' % (t, a[1:], xv)) if a != '-1' else self.emit(ind, '%s == 0 - %s' % (t, xv))
-            else: self.emit(ind, '%s == %s * %s' % (t, a, xv))
+            if a == '1': self.emit(ind, '%s == add(%s, 0)' % (t, xv))
+            elif a.startswith('-'): self.emit(ind, '%s == sub(0, mul(%s, %s))' % (t, a[1:], xv)) if a != '-1' else self.emit(ind, '%s == sub(0, %s)' % (t, xv))
+            else: self.emit(ind, '%s == mul(%s, %s)' % (t, a, xv))
             if acc is None: acc = t
             else:
                 s = self.tmp(); pass
-                self.emit(ind, '%s == %s + %s' % (s, acc, t)); acc = s
+                self.emit(ind, '%s == add(%s, %s)' % (s, acc, t)); acc = s
         if acc is None:
-            acc = self.tmp(); pass; self.emit(ind, '%s == 0 + 0' % acc)
+            acc = self.tmp(); pass; self.emit(ind, '%s == add(0, 0)' % acc)
         return acc, ind
 
     def test(self, ind, lhs, op, rhs):
@@ -160,23 +160,23 @@ class Out:
         t = self.tmp()
         pass
         if op in ('<', '<='):
-            self.emit(ind, '%s == %s %s %s' % (t, lhs, op, rhs)); self.emit(ind, '%s == true' % t)
+            self.emit(ind, '%s == %s(%s, %s)' % (t, {'<': 'lt', '<=': 'le'}[op], lhs, rhs)); self.emit(ind, '%s == true' % t)
         elif op == '==':
             self.emit(ind, '%s == %s' % (lhs, rhs))
         else:  # !=
-            self.emit(ind, 'conde'); self.emit(ind, '| %s == %s < %s' % (t, lhs, rhs)); self.emit(ind + 2, '%s == true' % t)
-            self.emit(ind, '| %s == %s < %s' % (t, rhs, lhs)); self.emit(ind + 2, '%s == true' % t)
+            self.emit(ind, 'conde'); self.emit(ind, '| %s == lt(%s, %s)' % (t, lhs, rhs)); self.emit(ind + 2, '%s == true' % t)
+            self.emit(ind, '| %s == lt(%s, %s)' % (t, rhs, lhs)); self.emit(ind + 2, '%s == true' % t)
         return ind
 
     def reif(self, ind, lhs, op, rhs, r):
         """r is whether lhs op rhs."""
         t = self.tmp(); pass
         if op in ('<', '<='):
-            self.emit(ind, '%s == %s %s %s' % (r, lhs, op, rhs)); return ind
+            self.emit(ind, '%s == %s(%s, %s)' % (r, {'<': 'lt', '<=': 'le'}[op], lhs, rhs)); return ind
         yes, no = ('true', 'false') if op == '==' else ('false', 'true')
         self.emit(ind, 'conde')
-        self.emit(ind, '| %s == %s < %s' % (t, lhs, rhs)); self.emit(ind + 2, '%s == true' % t); self.emit(ind + 2, '%s == %s' % (r, no))
-        self.emit(ind, '| %s == %s < %s' % (t, rhs, lhs)); self.emit(ind + 2, '%s == true' % t); self.emit(ind + 2, '%s == %s' % (r, no))
+        self.emit(ind, '| %s == lt(%s, %s)' % (t, lhs, rhs)); self.emit(ind + 2, '%s == true' % t); self.emit(ind + 2, '%s == %s' % (r, no))
+        self.emit(ind, '| %s == lt(%s, %s)' % (t, rhs, lhs)); self.emit(ind + 2, '%s == true' % t); self.emit(ind + 2, '%s == %s' % (r, no))
         self.emit(ind, '| %s == %s' % (lhs, rhs)); self.emit(ind + 2, '%s == %s' % (r, yes))
         return ind
 
@@ -200,7 +200,7 @@ class Out:
             others = [(c, x) for j, (c, x) in enumerate(zip(coefs, xs)) if j != k]
             s, ind = self.lin(ind, [c for c, _ in others], [x for _, x in others])
             c, ind = self.num(ind, args[2])
-            self.emit(ind, '%s == %s - %s' % (T(defined), c, s) if a == '1' else '%s == %s - %s' % (T(defined), s, c))
+            self.emit(ind, '%s == sub(%s, %s)' % (T(defined), c, s) if a == '1' else '%s == sub(%s, %s)' % (T(defined), s, c))
             return ind
         if name in ('int_lin_eq', 'int_lin_le', 'int_lin_ne', 'int_lin_lt', 'bool_lin_eq', 'bool_lin_le'):
             s, ind = self.lin(ind, self.fz.array(args[0]), self.fz.array(args[1]))
@@ -221,16 +221,16 @@ class Out:
             return self.reif(ind, a, {'eq': '==', 'le': '<=', 'lt': '<', 'ne': '!='}[name.split('_')[1]], b, T(args[2]))
         if name in ('int_plus', 'int_times', 'int_div', 'int_mod'):
             a, ind = self.num(ind, args[0]); b, ind = self.num(ind, args[1])
-            self.emit(ind, '%s == %s %s %s' % (T(args[2]), a, {'plus': '+', 'times': '*', 'div': '/', 'mod': '%'}[name[4:]], b)); return ind
+            self.emit(ind, '%s == %s(%s, %s)' % (T(args[2]), {'plus': 'add', 'times': 'mul', 'div': 'div', 'mod': 'rem'}[name[4:]], a, b)); return ind
         if name in ('int_min', 'int_max'):
             a, ind = self.num(ind, args[0]); b, ind = self.num(ind, args[1]); c = T(args[2]); t = self.tmp()
             pass
             small, big = (a, b) if name == 'int_min' else (b, a)
-            return self.disj(ind, [[f'{t} == {a} <= {b}', f'{t} == true', f'{c} == {small}'], [f'{t} == {b} < {a}', f'{t} == true', f'{c} == {big}']])
+            return self.disj(ind, [[f'{t} == le({a}, {b})', f'{t} == true', f'{c} == {small}'], [f'{t} == lt({b}, {a})', f'{t} == true', f'{c} == {big}']])
         if name == 'int_abs':
             a, ind = self.num(ind, args[0]); b = T(args[1]); t = self.tmp()
             pass
-            return self.disj(ind, [[f'{t} == 0 <= {a}', f'{t} == true', f'{b} == {a} + 0'], [f'{t} == {a} < 0', f'{t} == true', f'{b} == 0 - {a}']])
+            return self.disj(ind, [[f'{t} == le(0, {a})', f'{t} == true', f'{b} == add({a}, 0)'], [f'{t} == lt({a}, 0)', f'{t} == true', f'{b} == sub(0, {a})']])
         if name == 'bool2int':
             return self.disj(ind, [[f'{T(args[0])} == true', f'{T(args[1])} == 1'], [f'{T(args[0])} == false', f'{T(args[1])} == 0']])
         if name == 'bool_not':
@@ -323,7 +323,7 @@ def translate(text):
     for v in seq:
         dom = fz.domain(v)
         o.emit(ind, 'conde')
-        for x in dom: o.emit(ind, '| x_%s == %s' % (v, x if not x.startswith('-') else '0 - ' + x[1:]) if not x.startswith('-') else '| x_%s == 0 - %s' % (v, x[1:]))
+        for x in dom: o.emit(ind, '| x_%s == %s' % (v, x) if not x.startswith('-') else '| x_%s == sub(0, %s)' % (v, x[1:]))
         bound.add(v)
         place()
     if not all(done):
