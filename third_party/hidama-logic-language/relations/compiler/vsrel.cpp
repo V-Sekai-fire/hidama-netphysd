@@ -707,7 +707,7 @@ struct Translator {
 			int k = 0;
 			for (auto &arm : it[1]->kids) {
 				auto [h, e] = goals(arm);
-				char id[8];
+				char id[16]; // "a" and any int: no truncation
 				snprintf(id, sizeof id, "a%03d", k++);
 				graph_builder->flows[ch][id] = h;
 				ex.append_array(e);

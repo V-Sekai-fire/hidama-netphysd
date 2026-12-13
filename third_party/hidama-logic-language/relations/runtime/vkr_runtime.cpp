@@ -159,12 +159,12 @@ static void die(const char *p_why) {
 }
 
 /* ---- the kernel's buffers (see Search.lean) ----
- * A guest fits in 128 MiB on FlowRV, as the OpenUSD guest (usd.elf) does: the heap takes 96 MiB, the other buffers
- * 15.5 MiB (10 to 100 times what the tests use at most, notes/bootstrap.md), and the rest is left to the code and the
- * program. A full buffer stops the run with "memory", so a program that needs more is cut into pieces by its driver,
+ * A guest fits in 128 MiB on FlowRV, as the OpenUSD guest (usd.elf) does: the other buffers are sized at 30 times or
+ * more what the tests use at most (measured in round 8, CHANGELOG), the heap takes the rest of 112 MiB, and 16 MiB is
+ * left to the code and the program. A full buffer stops the run with "memory", so a program that needs more is cut into pieces by its driver,
  * never given more. */
-#define HEAP_WORDS (24u << 20)
-#define KEEP_WORDS (1u << 19)
+#define HEAP_WORDS (419u << 16) /* the rest of the budget: the other buffers sized from measured peaks (round 8) */
+#define KEEP_WORDS (1u << 17) /* a tick's kept state, each side (round 8: 0 words used over 613 runs) */
 #define RESERVED 65536u
 #define HEAP_BASE (RESERVED + 2 * KEEP_WORDS)
 enum { TV = 1,
@@ -177,9 +177,9 @@ enum { TV = 1,
 #define NILT 16
 #define BIND_WORDS (1u << 20)
 #define EMPTY_VERSION 40
-static int32_t H[HEAP_WORDS], R[64], S_[1 << 18], C_[1 << 18], EV[1 << 16], K_[1 << 16], KV[1024], MP[8192], OC[1 << 18];
-static int32_t B_[BIND_WORDS], RS[1 << 18]; /* the bindings of the root version, and reroot's stack */
-static int32_t CP_[6 << 17], TR_[BIND_WORDS]; /* depth-first mode: choice points (6 words each) and the trail */
+static int32_t H[HEAP_WORDS], R[64], S_[1 << 16], C_[1 << 16], EV[1 << 16], K_[1 << 18], KV[1024], MP[8192], OC[1 << 16];
+static int32_t B_[BIND_WORDS], RS[1 << 16]; /* the bindings of the root version, and reroot's stack */
+static int32_t CP_[6 << 14], TR_[1 << 17]; /* depth-first mode: choice points (6 words each) and the trail */
 static_assert(sizeof H + sizeof R + sizeof S_ + sizeof C_ + sizeof EV + sizeof K_ + sizeof KV + sizeof MP + sizeof OC +
 						sizeof B_ + sizeof RS + sizeof CP_ + sizeof TR_ <=
 				112u << 20,
@@ -480,23 +480,47 @@ extern "C" int vkr_main(void) {
 #ifdef VKR_PLANT_NO_SWAP /* planted for the gate (tests/run_tests.sh): mplus without its swap */
 	R[14] = 1;
 #endif
+#ifdef VKR_PLANT_GC_UNRESOLVED /* planted: the depth-first collection copies variables without their bindings */
+	R[14] |= 4;
+#endif
+#ifdef VKR_PLANT_NO_GC /* planted: the depth-first search never collects */
+	R[14] |= 8;
+#endif
+#ifdef VKR_PLANT_ANSWER_NEW /* planted: a stored answer never matches, so every answer is new */
+	R[14] |= 16;
+#endif
 	R[8] = HEAP_BASE;
 	kernel(1);
 	const int32_t st0 = R[12];
 	if (tick_rel != VKR_NONE) {
 		return resident(st0);
 	}
-	/* A program with one relation has no relation calls, hence no delays: its search is depth first, and the kernel
-	 * runs it so, freeing each failed branch's memory at once (same answers, same order). */
-	const bool depth_first = rel_count == 1;
+	/* The kernel runs the program depth first while its search is one path (same answers, same order), freeing failed
+	 * branches at once and compacting the heap at its calls; R11 = 2 hands it to the stream search, which skips the
+	 * answers already printed. */
+	bool depth_first = true;
 	R[8] = 0;
 	R[9] = 0;
 	R[10] = st0;
-	kernel(depth_first ? 6 : 2);
+	kernel(6);
 	u32 got = 0;
 	while (answers == 0 || got < answers) {
-		if (got > 0 || !depth_first) {
+		if (got > 0) {
 			kernel(depth_first ? 7 : 3);
+		}
+		if (depth_first && R[11] == 2) {
+			depth_first = false;
+			R[2] = 200000000;
+			R[8] = 0;
+			R[9] = 0;
+			R[10] = st0;
+			kernel(2);
+			for (u32 i = 0; i <= got; i++) {
+				kernel(3);
+				if (!R[11]) {
+					break;
+				}
+			}
 		}
 		if (!R[11]) {
 			break; /* no more answers, or the fixpoint */

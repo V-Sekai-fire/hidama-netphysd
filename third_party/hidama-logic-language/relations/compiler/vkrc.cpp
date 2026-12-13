@@ -414,7 +414,8 @@ struct Compiler {
 		static const std::map<std::string, uint32_t> arith{ { "math/add", A_ADD }, { "math/sub", A_SUB },
 			{ "math/mul", A_MUL }, { "math/lt", A_LT },
 			{ "math/le", A_LE }, { "math/div", A_DIV },
-			{ "math/rem", A_REM } };
+			{ "math/rem", A_REM }, { "math/and", A_AND }, { "math/or", A_OR }, { "math/xor", A_XOR },
+			{ "math/lsl", A_LSL }, { "math/asr", A_ASR } };
 		if (auto a = arith.find(op); a != arith.end()) {
 			Words x = input(p_n, "a", p_goals), y = input(p_n, "b", p_goals);
 			Words g{ G_ARITH, a->second };
