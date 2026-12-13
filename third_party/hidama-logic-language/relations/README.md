@@ -8,6 +8,7 @@ program does, it does with KHR_interactivity's operations, which vsrel's standar
 std/interactivity.vsrel declares each pure operation, called by its name, and the word a program writes for each
 statement, handler and prefixed value, and notes/khr-coverage.md lists every
 operation of the specification with how vsrel writes it.
+notes/level2-grouping.md parks the grouping families at level 2 of the growth frontier.
 
     compiler/   vsrel.cpp: the canonical shrubbery text (*.vsrel) to graph JSON;
                 vkrc: graph JSON to goal bytecode, written into a copy of the guest ELF

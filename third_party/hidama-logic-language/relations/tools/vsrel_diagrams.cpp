@@ -1036,9 +1036,18 @@ static bool render_graph(const JsonNode &g, const JsonNode *document, const std:
 		} else if (op == "math/not") {
 			r.kind = x.kind;
 			r.v = x.kind == 2 ? (x.v == 0) : (double)~(long long)x.v;
-		} else if (op == "math/and" || op == "math/or") {
-			r.v = x.kind == 2 ? (op == "math/and" ? (x.v != 0 && y.v != 0) : (x.v != 0 || y.v != 0))
-							  : (double)(op == "math/and" ? ((long long)x.v & (long long)y.v) : ((long long)x.v | (long long)y.v));
+		} else if (op == "math/and" || op == "math/or" || op == "math/xor") {
+			// bool as logic; int as KHR's (32-bit two's complement), as the kernel's arith (Search.lean)
+			uint32_t a = (uint32_t)(long long)x.v, b = (uint32_t)(long long)y.v;
+			r.v = x.kind == 2 ? (op == "math/and" ? (x.v != 0 && y.v != 0) : op == "math/or" ? (x.v != 0 || y.v != 0)
+																							 : ((x.v != 0) != (y.v != 0)))
+							  : (double)(int32_t)(op == "math/and" ? (a & b) : op == "math/or" ? (a | b)
+																							   : (a ^ b));
+		} else if (op == "math/lsl" || op == "math/asr") {
+			// a shift takes its amount's low 5 bits; asr keeps the sign
+			uint32_t a = (uint32_t)(long long)x.v, b = (uint32_t)(long long)y.v & 31u;
+			r.kind = 0;
+			r.v = op == "math/lsl" ? (double)(int32_t)(a << b) : (double)((int32_t)a >> b);
 		} else if (unsupported.empty()) {
 			unsupported = op;
 		}

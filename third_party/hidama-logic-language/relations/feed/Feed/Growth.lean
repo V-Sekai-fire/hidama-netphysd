@@ -16,6 +16,13 @@ namespace Feed
 def limit : Float := 1.2
 def sizes : List Nat := [128, 256, 512, 1024]
 
+/-- The sizes of a run: `sizes`, or the comma-separated list in `VSREL_GROWTH_SIZES` (a frontier's next level, such as
+    512,1024,2048,4096). -/
+def runSizes : IO (List Nat) := do
+  match ← IO.getEnv "VSREL_GROWTH_SIZES" with
+  | some s => pure ((s.splitOn ",").filterMap (·.trimAscii.toString.toNat?))
+  | none => pure sizes
+
 /-- The planted defect: one item a call, down a list. -/
 def planted : String := "
 relation lex_list(cs, s, s2, evs):
@@ -121,7 +128,7 @@ def problem (t : Tools) (stage level : String) (list : Bool) (seed : Nat) : IO (
   let mut steps := #[]
   let mut heaps := #[]
   let mut times := #[]
-  for n in sizes do
+  for n in (← runSizes) do
     IO.FS.writeFile src (gen level seed n)
     let (items, start, rel, lrel) ←
       if stage == "lex" then pure (charItems (← IO.FS.readBinFile src), lexStart, "lex_feed", "lex_list")
@@ -191,7 +198,7 @@ namespace Feed
 def cost (t : Tools) (stage level : String) (seed : Nat) : IO Unit := do
   IO.FS.createDirAll (t.build ++ "/feed")
   let src := t.build ++ "/feed/src.vsrel"
-  for n in sizes do
+  for n in (← runSizes) do
     IO.FS.writeFile src (gen level seed n)
     let (items, start, rel) ←
       if stage == "lex" then pure (charItems (← IO.FS.readBinFile src), lexStart, "lex_feed")

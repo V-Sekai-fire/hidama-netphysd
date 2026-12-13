@@ -6,8 +6,10 @@
 # as the same JSON; then the planted defects, each of which must change some output.
 #
 # <build-dir> holds: vsrel_to_json, yamlld_to_json, vkrc, vkr_native, vkr_flowrv, vkr_guest.elf, and the planted builds
-# (compiled from the same sources with VKR_PLANT_NO_SWAP, VKRC_PLANT_UNTABLED and VKRC_PLANT_EMPTY_CHOICE_SUCCEEDS):
-# vkr_native_noswap (mplus without its swap), vkrc_untabled (no relation tabled) and vkrc_noguard (an empty flow/choose succeeds, so a failed
+# (compiled from the same sources with VKR_PLANT_NO_SWAP, VKR_PLANT_NO_GC, VKR_PLANT_GC_UNRESOLVED, VKR_PLANT_ANSWER_NEW, VKRC_PLANT_UNTABLED and
+# VKRC_PLANT_EMPTY_CHOICE_SUCCEEDS):
+# vkr_native_noswap (mplus without its swap), vkr_native_answernew (a stored answer never matches), vkr_native_nogc and vkr_native_gcunresolved (the depth-first search never
+# collects; its collection drops bindings), vkrc_untabled (no relation tabled) and vkrc_noguard (an empty flow/choose succeeds, so a failed
 # unification guard no longer fails).
 set -u
 B=$1
@@ -123,8 +125,20 @@ check "$(cmp -s "$w/noswap" "$w/interleave.native" || echo ok)" "planted: mplus 
 check "$(cmp -s "$w/noguard" "$w/appendo.native" || echo ok)" "planted: an empty flow/choose that succeeds changes appendo"
 "$B/vkrc_untabled" "$w/path_tabled.json" "$w/path_untabled.vkr" && "$B/vkr_native" "$w/path_untabled.vkr" > "$w/untabled" 2>&1
 check "$(cmp -s "$w/untabled" "$w/path_tabled.native" || echo ok)" "planted: without tabling, the left-recursive path does not reach its fixpoint"
+"$B/vkr_native_answernew" "$w/path_tabled.vkr" > "$w/answernew" 2>&1
+check "$(cmp -s "$w/answernew" "$w/path_tabled.native" || echo ok)" "planted: a table whose stored answers never match changes path_tabled"
 "$B/vkr_flowrv" "$w/tick.elf" > "$w/tick.noticks"
 check "$(cmp -s "$w/tick.noticks" "$w/tick.out" || echo ok)" "planted: a FlowRV host that gives no ticks changes the tick output"
+# A loop runs in the memory it keeps: 200,000 iterations in under 2^17 heap words (each kept about 262 words before).
+heap=$("$B/vkr_native" "$w/khr_long_loop.vkr" --stats 2>&1 >/dev/null | sed -n 's/.*heap_words \([0-9]*\).*/\1/p')
+check "$([ -n "$heap" ] && [ "$heap" -lt 131072 ] && echo ok)" "khr_long_loop: 200,000 iterations in ${heap:-?} heap words, under 2^17"
+# A switch in a loop of 400 iterations: about 9,800 heap words read whole, about 126,000 when one guard was read (a choice point left open).
+heap=$("$B/vkr_native" "$w/khr_switch_loop.vkr" --stats 2>&1 >/dev/null | sed -n 's/.*heap_words \([0-9]*\).*/\1/p')
+check "$([ -n "$heap" ] && [ "$heap" -lt 65536 ] && echo ok)" "khr_switch_loop: a switch's default arm leaves no choice point (${heap:-?} heap words, under 2^16)"
+"$B/vkr_native_nogc" "$w/khr_long_loop.vkr" > "$w/nogc" 2>&1
+check "$(cmp -s "$w/nogc" "$w/khr_long_loop.native" || echo ok)" "planted: a depth-first search that never collects runs out of heap on khr_long_loop"
+"$B/vkr_native_gcunresolved" "$w/khr_long_loop.vkr" > "$w/gcunresolved" 2>&1
+check "$(cmp -s "$w/gcunresolved" "$w/khr_long_loop.native" || echo ok)" "planted: a collection that drops bindings changes khr_long_loop"
 # The kernel's unify (Lean -> Slang -> C++) against microKanren's recursive unify, and its planted defect.
 g++ -std=c++17 -O2 -w -I"$SLANG_INCLUDE" "$here/tests/unify_differential.cpp" -o "$w/unify_diff"
 check "$("$w/unify_diff" > /dev/null && echo ok)" "the kernel's unify agrees with microKanren's unify"

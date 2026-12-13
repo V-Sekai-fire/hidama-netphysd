@@ -18,11 +18,15 @@ the root (its array is `B`), kind 2 a diff (this version is `next` with `B[var] 
 is one read; using another version first reroots to it, reversing the diffs on the way, so a search that moves
 one level at a time pays one diff per move. `H[40]` is the empty version.
 
-Depth-first mode (commands 6 and 7) runs a program with one relation and no tick, which has no delays: its
-streams are then depth-first search, so it runs as one, with the same answers in the same order. A binding is
-written to `B` and recorded on the trail; a choice point keeps the alternative, the goals after it, the trail
-top, the heap top, the log and the variables. Backtracking undoes the trail and resets the heap top: the failed
-branch allocated everything above the mark, so its memory is one arena, freed at once.
+Depth-first mode (commands 6 and 7) runs a program with no tick as a depth-first search. A binding is written to
+`B` and recorded on the trail; a choice point keeps the alternative, its frame, the goals after it, the trail top,
+the heap top, the log and the variables. Backtracking undoes the trail and resets the heap top: the failed branch
+allocated everything above the mark, so its memory is one arena, freed at once. A disjunction whose arm's leading
+guards already fail takes the other arm with no choice point, so a KHR branch or loop leaves none. A relation call
+runs in place while no choice point is open; with none open the search is one path, so its answers come in the
+interleaving search's order, and the heap is compacted there (gc: the live goals, log and variables copied, every
+binding resolved, the rest freed), so a loop runs in the memory it keeps, not the memory it touched. A call with a
+choice point open, or of a tabled relation, hands the program back to the stream search (R11 = 2).
 
 Heap objects, in words:
   term   [tag, id, lo, hi]          TV id; TI/TF the 64 bits lo, hi; TB/TS id; TP lo = first, hi = rest
@@ -35,9 +39,11 @@ allocation lands while the error unwinds.
 
 Registers: 0 heap top, 1 error (1 memory, 2 budget, 3 bytecode, 4 stream, 5 tabled term), 2 budget, 3 tables,
 4 key length, 5 key variables, 6 map size, 7 command, 8-10 arguments, 11 result, 12 state out, 13 the stream,
-34 the table of constant terms, 14 planted defects (bit 1 mplus without its swap, bit 2 unify takes a pair's rest first), 15-23 the sizes of
+34 the table of constant terms, 14 planted defects (bit 1 mplus without its swap, bit 2 unify takes a pair's rest first,
+bit 4 the collection keeps bindings unresolved, bit 8 no collection), 15-23 the sizes of
 H, S, C, EV, K, MP, OC, B, RS; depth-first mode: 24 on, 25 goals, 26 log, 27 variables, 28 choice points, 29 trail
-top, 30 frame, 32-33 the sizes of CP and TR.
+top, 31 collections, 32-33 the sizes of CP and TR, 36 the collected heap's base, 37 the next variable id, 38 the
+words at which to collect, 39 the collection's next variable id.
 
 Commands: 1 init (R8 heap base; R12 the empty state), 2 start (relation R8, arguments R9, state R10),
 3 next answer (R11 1 with its state in R12, else 0), 4 unify R8 and R9 under the substitution R10, 5 reroot
@@ -60,6 +66,7 @@ def neE (a b : E) : E := .bin "!=" a b
 def ltE (a b : E) : E := .bin "<" a b
 def leE (a b : E) : E := .bin "<=" a b
 def gtE (a b : E) : E := .bin ">" a b
+def geE (a b : E) : E := .bin ">=" a b
 def andE (a b : E) : E := .bin "&&" a b
 def orE (a b : E) : E := .bin "||" a b
 def band (a b : E) : E := .bin "&" a b
@@ -68,6 +75,7 @@ infix:50 " !=? " => neE
 infix:50 " <? " => ltE
 infix:50 " <=? " => leE
 infix:50 " >? " => gtE
+infix:50 " >=? " => geE
 infixr:35 " &&? " => andE
 infixr:30 " ||? " => orE
 def tern (q a b : E) : E := .ternary q a b
@@ -291,16 +299,27 @@ def skipGoalF :=
     ret pc]
 
 -- streams
+/-- A stream node's words by kind: its last field used (a bind packs its goal and frame at 1 and 3), and a cons is 4 because `whnf` turns a cons into an mplus in
+    place. Masters and reuse nodes are copies of a node (`clone`), so they take their source's size. -/
+def sszF :=
+  let k := v "k"
+  fn "ssz" [p "k"] [ret (tern (k =? sWAIT) 10 (tern (k =? sREUSE) 8 (tern (k =? sMASTER) 7
+    (tern (k =? sCALL) 6 (tern (k =? sIMM) 3 4)))))]
 def snF :=
   let s := v "s"; let i := v "i"
-  fn "sn" [p "kind"] [int "s" (c "alloc" [10]), int "i" 0, loop (i <? 10) [H (s + i) ≔ 0, i ≔ i + 1], H s ≔ v "kind", ret s]
+  fn "sn" [p "kind"] [int "z" (c "ssz" [v "kind"]), int "s" (c "alloc" [v "z"]), int "i" 0,
+    loop (i <? v "z") [H (s + i) ≔ 0, i ≔ i + 1], H s ≔ v "kind", ret s]
+/-- A copy of a stream node, its own size. -/
+def cloneF :=
+  fn "clone" [p "src"] [int "z" (c "ssz" [H (v "src")]), int "s" (c "alloc" [v "z"]), run (c "cp" [v "s", v "src", v "z"]),
+    ret (v "s")]
 def cpF :=
   let i := v "i"
   fnv "cp" [p "d", p "src", p "n"] [int "i" 0, loop (i <? v "n") [H (v "d" + i) ≔ H (v "src" + i), i ≔ i + 1]]
 def unitF := fn "unit" [p "st"] [int "s" (c "sn" [sCONS]), H (v "s" + 1) ≔ v "st", H (v "s" + 2) ≔ SNIL, ret (v "s")]
 def mplusF := fn "mplus" [p "a", p "b"] [int "s" (c "sn" [sMPLUS]), H (v "s" + 2) ≔ v "a", H (v "s" + 3) ≔ v "b", ret (v "s")]
 def bindF := fn "bind" [p "a", p "g", p "f"]
-  [int "s" (c "sn" [sBIND]), H (v "s" + 2) ≔ v "a", H (v "s" + 4) ≔ v "g", H (v "s" + 5) ≔ v "f", ret (v "s")]
+  [int "s" (c "sn" [sBIND]), H (v "s" + 2) ≔ v "a", H (v "s" + 1) ≔ v "g", H (v "s" + 3) ≔ v "f", ret (v "s")]
 def immF := fn "imm" [p "a"] [int "s" (c "sn" [sIMM]), H (v "s" + 2) ≔ v "a", ret (v "s")]
 def dupStateF := fn "dup_state" [p "st"] [int "n" (c "alloc" [4]), run (c "cp" [v "n", v "st", 4]), ret (v "n")]
 def withSubF := fn "with_sub" [p "st", p "sub"] [int "n" (c "dup_state" [v "st"]), H (v "n") ≔ v "sub", ret (v "n")]
@@ -334,9 +353,45 @@ def keyEqF :=
   fn "key_eq" [p "k", p "len"] [
     when (v "len" !=? R 4) [ret 0], int "i" 0,
     loop (i <? v "len") [when (H (v "k" + i) !=? K i) [ret 0], i ≔ i + 1], ret 1]
+/-- Whether table `e`'s answer `i` is the answer whose key is in `K` (length `R 4`), read from the stored terms in
+    the order `key_term` writes: a stored answer is `copy_term`'s copy, in the same order, so its variables are slots
+    numbered by first occurrence, which is the number the key gives a variable. No key is kept per answer. -/
+def answerEqF :=
+  let sp := v "sp"; let t := v "t"; let tag := v "tag"; let j := v "j"; let kk := v "kk"; let n := v "n"
+  let want (x : E) : List St := [when (j >=? R 4) [ret 0], when (K j !=? x) [ret 0], j ≔ j + 1]
+  fn "answer_eq" [p "e", p "i"] [
+    int "n" (H (v "e" + 1)), int "sp" 0, int "j" 0, int "kk" (n - 1),
+    loop (kk >=? 0) [
+      when (sp + 1 >? R 16) [die 1, ret 0], S sp ≔ H (H (v "e" + 4) + v "i" * n + kk), sp ≔ sp + 1, kk ≔ kk - 1],
+    loop (sp >? 0 &&? ok0) ([sp ≔ sp - 1, int "t" (S sp), int "tag" (H t)] ++ want tag ++ [
+      cond [
+        (tag =? TV, want (band (H (t + 1)) 2147483647)),
+        (tag =? TI ||? tag =? TF, want (H (t + 2)) ++ want (H (t + 3))),
+        (tag =? TB ||? tag =? TS, want (H (t + 1))),
+        (tag =? TP, [when (sp + 2 >? R 16) [die 1, ret 0], S sp ≔ H (t + 3), S (sp + 1) ≔ H (t + 2), sp ≔ sp + 2])] []]),
+    ret (tern (j =? R 4) 1 0)]
 def keyCopyF :=
   let i := v "i"; let k := v "k"
   fn "key_copy" [] [int "k" (c "alloc" [R 4 + 1]), int "i" 0, loop (i <? R 4 &&? ok0) [H (k + i) ≔ K i, i ≔ i + 1], ret k]
+
+/-- Whether a term has no variable anywhere in its structure (bindings are not followed), 1 or 2; a pair memoizes it
+    in its spare word `t + 1` (0 until known). A post-order over the stack `S` from `base`: a pair is pushed at most
+    twice, and a decided pair is not entered again, so the work is a pair's once over the run. -/
+def groundF :=
+  let sp := v "sp"; let t := v "t"; let a := v "a"; let b := v "b"
+  let leaf (x : E) : E := tern (H x =? TP) (H (x + 1)) (tern (H x =? TV) 2 1)
+  fn "ground" [p "t0", p "base"] [
+    when (H (v "t0") !=? TP) [ret (tern (H (v "t0") =? TV) 2 1)],
+    when (H (v "t0" + 1) !=? 0) [ret (H (v "t0" + 1))],
+    int "sp" (v "base"), S sp ≔ v "t0", sp ≔ sp + 1,
+    loop (sp >? v "base" &&? ok0) [
+      int "t" (S (sp - 1)), int "a" (leaf (H (t + 2))), int "b" (leaf (H (t + 3))),
+      iff (a =? 2 ||? b =? 2) [H (t + 1) ≔ 2, sp ≔ sp - 1]
+        [iff (a =? 1 &&? b =? 1) [H (t + 1) ≔ 1, sp ≔ sp - 1]
+          [when (sp + 2 >? R 16) [die 1, ret 2],
+           when (a =? 0) [S sp ≔ H (t + 2), sp ≔ sp + 1],
+           when (b =? 0) [S sp ≔ H (t + 3), sp ≔ sp + 1]]]],
+    ret (H (v "t0" + 1))]
 
 /-- A term copied with its unbound variables replaced: by template slots (id `slot | 1<<31`) to store, or by fresh
     variables of `st` to reuse. The map `MP` (size `R6`) is kept across the arguments of one answer. -/
@@ -357,6 +412,8 @@ def copyTermF :=
             iff (v "store" !=? 0) [H (nv + 1) ≔ c "int" [.bin "|" (c "uint" [R 6]) (v "2147483648u")]]
               [H (nv + 1) ≔ H (st + 1), H (st + 1) ≔ H (st + 1) + 1],
             MP (2 * R 6) ≔ t, MP (2 * R 6 + 1) ≔ nv, R 6 ≔ R 6 + 1, r ≔ nv]]),
+        -- a term with no variable in its structure is shared, not copied: terms are not changed once built
+        (H t =? TP &&? c "ground" [t, 2 * sp + 4] =? 1, []),
         (H t =? TP, [
           when (2 * sp + 4 >? R 16) [die 1, ret NILT],
           int "pp" (c "mk" [TP]), r ≔ pp,
@@ -483,17 +540,28 @@ def waitMapF :=
     H (r + 8) ≔ arr, H (r + 9) ≔ nw, int "i" 0,
     loop (i <? nw &&? ok0) [
       int "x" (c "alloc" [3]), run (c "cp" [x, H (H (v "w" + 8) + i), 3]),
-      int "f" (c "sn" [v "kind"]), H (f + 2) ≔ H (x + 2), H (f + 4) ≔ v "goal", H (f + 5) ≔ v "frame",
-      H (f + 6) ≔ v "entry", H (x + 2) ≔ f, H (arr + i) ≔ x, i ≔ i + 1],
+      -- a bind is [kind, goal, stream, frame]; a master keeps its goal, frame (args) and entry at 4, 5 and 6
+      int "f" (c "sn" [v "kind"]), H (f + 2) ≔ H (x + 2),
+      iff (v "kind" =? sBIND) [H (f + 1) ≔ v "goal", H (f + 3) ≔ v "frame"]
+        [H (f + 4) ≔ v "goal", H (f + 5) ≔ v "frame", H (f + 6) ≔ v "entry"],
+      H (x + 2) ≔ f, H (arr + i) ≔ x, i ≔ i + 1],
     ret r]
 
 /-- KHR arithmetic on two walked terms `x`, `y`: the result term, or 0 when it does not apply (an operand not a
-    number, mixed types, float division). -/
+    number, mixed types, float division). aop 8 to 12 are KHR's bitwise operations, `and`, `or`, `xor`, `lsl` and
+    `asr`, on ints (32-bit two's complement; a shift takes its amount's low 5 bits, `asr` keeps the sign), and the
+    first three on booleans as logic; they do not apply to floats. -/
 def arithF :=
   let x := v "x"; let y := v "y"; let tx := v "tx"; let ty := v "ty"; let r := v "r"; let aop := v "aop"
   let a := v "a"; let b := v "b"; let q := v "q"
   fn "arith" [p "aop", p "x", p "y"] [
     int "tx" (H x), int "ty" (H y), int "r" 0,
+      when ((tx =? TB &&? ty =? TB) &&? (aop =? 8 ||? (aop =? 9 ||? aop =? 10))) [
+        r ≔ c "mk" [TB], int "p" (H (x + 1)), int "q" (H (y + 1)),
+        cond [(aop =? 8, [H (r + 1) ≔ tern (v "p" !=? 0 &&? v "q" !=? 0) 1 0]),
+              (aop =? 9, [H (r + 1) ≔ tern (v "p" !=? 0 ||? v "q" !=? 0) 1 0])]
+          [H (r + 1) ≔ tern ((v "p" !=? 0) !=? (v "q" !=? 0)) 1 0]],
+      when (tx =? TF &&? aop >? 7) [ret 0],
       when ((tx =? TI ||? tx =? TF) &&? tx =? ty) [
         cond [
           (aop =? 4 ||? aop =? 5, [
@@ -511,6 +579,10 @@ def arithF :=
             cond [
               (aop =? 1, [q ≔ c "int" [u a + u b]]), (aop =? 2, [q ≔ c "int" [u a - u b]]),
               (aop =? 3, [q ≔ c "int" [u a * u b]]),
+              (aop =? 8, [q ≔ c "int" [band (u a) (u b)]]), (aop =? 9, [q ≔ c "int" [.bin "|" (u a) (u b)]]),
+              (aop =? 10, [q ≔ c "int" [.bin "^" (u a) (u b)]]),
+              (aop =? 11, [q ≔ c "int" [.bin "<<" (u a) (band (u b) (v "31u"))]]),
+              (aop =? 12, [q ≔ .bin ">>" a (c "int" [band (u b) (v "31u")])]),
               (b =? 0, []),
               ((a =? v "(-2147483647 - 1)") &&? b =? v "(-1)", [when (aop =? 6) [q ≔ a]]),
               (aop =? 6, [q ≔ .bin "/" a b])]
@@ -588,7 +660,7 @@ def whnfF :=
   let r := v "r"; let cs := v "cs"; let b := v "b"; let bk := v "bk"; let g := v "g"; let f := v "f"
   let m := v "m"; let e := v "e"; let n := v "n"; let rest := v "rest"; let ast := v "ast"; let asub := v "asub"
   let cached := v "cached"; let i := v "i"; let cap := v "cap"; let nn := v "nn"; let na := v "na"
-  let nk := v "nk"; let nl := v "nl"; let kk := v "kk"; let found := v "found"; let st := v "st"
+  let kk := v "kk"; let found := v "found"; let st := v "st"
   let sub := v "sub"; let okv := v "ok"; let nx := v "nx"; let rel := v "rel"; let base := v "base"
   let w0 := v "w0"; let np := v "np"; let ns := v "ns"; let body := v "body"; let args := v "args"
   let cst := v "cst"; let tv := v "tv"; let ct := v "ct"; let e2 := v "e2"
@@ -601,19 +673,18 @@ def whnfF :=
         [int "tv" (c "mk" [TV]), H (tv + 1) ≔ H (st + 1), H (st + 1) ≔ H (st + 1) + 1, H (f + i) ≔ tv],
       i ≔ i + 1]]
   let entryMaster : List St := [
-    int "rest" (c "sn" [sMASTER]), run (c "cp" [rest, node, 10]), H (rest + 2) ≔ H (a + 2),
+    int "rest" (c "clone" [node]), H (rest + 2) ≔ H (a + 2),
     int "e" (H (node + 6)), int "n" (H (e + 1)), int "ast" (H (a + 1)), int "asub" (H ast),
     run (c "key_args" [H (node + 5), n, asub]),
     int "cached" 0, int "i" 0,
-    loop (i <? H (e + 7) &&? cached =? 0) [cached ≔ c "key_eq" [H (H (e + 5) + i), H (H (e + 6) + i)], i ≔ i + 1],
+    -- R14 bit 16 is planted (tests/run_tests.sh): no stored answer ever matches, so every answer is new
+    loop (i <? H (e + 7) &&? cached =? 0) [when (band (R 14) 16 =? 0) [cached ≔ c "answer_eq" [e, i]], i ≔ i + 1],
     iff (cached =? 1) [cur ≔ rest, mode ≔ 0] [
       when (H (e + 7) =? H (e + 8)) [
         int "cap" (tern (H (e + 8) !=? 0) (H (e + 8) * 2) 8), int "nn" (tern (n !=? 0) n 1),
-        int "na" (c "alloc" [cap * nn]), int "nk" (c "alloc" [cap]), int "nl" (c "alloc" [cap]),
+        int "na" (c "alloc" [cap * nn]),
         i ≔ 0, loop (i <? H (e + 7) * n &&? ok0) [H (na + i) ≔ H (H (e + 4) + i), i ≔ i + 1],
-        i ≔ 0, loop (i <? H (e + 7) &&? ok0) [H (nk + i) ≔ H (H (e + 5) + i), H (nl + i) ≔ H (H (e + 6) + i), i ≔ i + 1],
-        H (e + 4) ≔ na, H (e + 5) ≔ nk, H (e + 6) ≔ nl, H (e + 8) ≔ cap],
-      int "kk" (c "key_copy" []), H (H (e + 5) + H (e + 7)) ≔ kk, H (H (e + 6) + H (e + 7)) ≔ R 4,
+        H (e + 4) ≔ na, H (e + 8) ≔ cap],
       R 6 ≔ 0, i ≔ 0,
       loop (i <? n &&? ok0) [
         int "ct" (c "copy_term" [H (H (node + 5) + i), asub, ast, 1]), H (H (e + 4) + H (e + 7) * n + i) ≔ ct, i ≔ i + 1],
@@ -639,10 +710,10 @@ def whnfF :=
                 int "ct" (c "copy_term" [H (H (e + 4) + i * n + kk), 0, st, 0]),
                 okv ≔ c "unify" [H (H (cur + 5) + kk), ct, sub], kk ≔ kk + 1],
               when (okv =? 1) [
-                H st ≔ sub, int "nx" (c "sn" [sREUSE]), run (c "cp" [nx, cur, 10]),
+                H st ≔ sub, int "nx" (c "clone" [cur]),
                 int "cs" (c "sn" [sCONS]), H (cs + 1) ≔ st, H (cs + 2) ≔ nx, res ≔ cs, mode ≔ 1, found ≔ 1]],
             when (found =? 0) [
-              int "nx" (c "sn" [sREUSE]), run (c "cp" [nx, cur, 10]), H (nx + 3) ≔ v "(-1)",
+              int "nx" (c "clone" [cur]), H (nx + 3) ≔ v "(-1)",
               res ≔ c "wait1" [e, H (cur + 3), nx], mode ≔ 1]]),
           (k =? sCALL, [
             int "rel" (H (cur + 4)), int "base" (5 + 3 * rel), int "w0" (W base),
@@ -668,37 +739,171 @@ def whnfF :=
              (ak =? sWAIT, [int "r" (c "wait_resume" [a]),
                iff (r !=? 0) [res ≔ c "imm" [c "mplus" [H (node + 3), r]]]
                  (push fMPLUSB node a ++ [cur ≔ H (node + 3), mode ≔ 0])]),
-             (ak =? sIMM, [iff (band (R 14) 1 =? 0) [res ≔ c "imm" [c "mplus" [H (node + 3), H (a + 2)]]]
-               [res ≔ c "imm" [c "mplus" [H (a + 2), H (node + 3)]]]])]
-             [int "cs" (c "sn" [sCONS]), H (cs + 1) ≔ H (a + 1), int "m" (c "mplus" [H (a + 2), H (node + 3)]),
-              H (cs + 2) ≔ m, res ≔ cs]]),
+             -- in place (#38): node and a have no other owner once forced, so node becomes the new mplus and a
+             -- the imm over it, instead of two new nodes and two dropped ones
+             (ak =? sIMM, [int "x" (H (a + 2)), int "b" (H (node + 3)),
+               iff (band (R 14) 1 =? 0) [H (node + 2) ≔ b, H (node + 3) ≔ v "x"] [H (node + 2) ≔ v "x", H (node + 3) ≔ b],
+               H (a + 2) ≔ node, res ≔ a])]
+             [H (node + 2) ≔ H (a + 2), H (a + 2) ≔ node, res ≔ a]]),
            (fk =? fMPLUSB, [cond [
              (ak =? sWAIT, [res ≔ c "wait_merge" [a, saved]]),
              (ak =? sNIL, [res ≔ saved]),
-             (ak =? sIMM, [res ≔ c "imm" [c "mplus" [saved, H (a + 2)]]])]
-             [int "cs" (c "sn" [sCONS]), H (cs + 1) ≔ H (a + 1), int "m" (c "mplus" [H (a + 2), saved]),
-              H (cs + 2) ≔ m, res ≔ cs]]),
-           (fk =? sBIND, [int "g" (H (node + 4)), int "f" (H (node + 5)), cond [
+             -- in place, as for sMPLUS: node (the mplus whose left was the wait) and a are reused
+             (ak =? sIMM, [H (node + 2) ≔ saved, H (node + 3) ≔ H (a + 2), H (a + 2) ≔ node, res ≔ a])]
+             [H (node + 2) ≔ H (a + 2), H (node + 3) ≔ saved, H (a + 2) ≔ node, res ≔ a]]),
+           (fk =? sBIND, [int "g" (H (node + 1)), int "f" (H (node + 3)), cond [
              (ak =? sNIL, [res ≔ SNIL]),
-             (ak =? sIMM, [res ≔ c "imm" [c "bind" [H (a + 2), g, f]]]),
+             (ak =? sIMM, [H (node + 2) ≔ H (a + 2), H (a + 2) ≔ node, res ≔ a]),
              (ak =? sWAIT, [int "r" (c "wait_resume" [a]),
                iff (r !=? 0) [res ≔ c "imm" [c "bind" [r, g, f]]] [res ≔ c "wait_map" [a, sBIND, g, f, 0]]])]
-             [int "e" (c "eval" [g, f, H (a + 1)]), int "b" (c "bind" [H (a + 2), g, f]), cur ≔ c "mplus" [e, b], mode ≔ 0]])]
+             -- a cons: node becomes bind(tail, g, f) and a the mplus of the head's goal stream and node
+             [int "e" (c "eval" [g, f, H (a + 1)]), H (node + 2) ≔ H (a + 2),
+              int "i" 0, loop (i <? 4) [H (a + i) ≔ 0, i ≔ i + 1], H a ≔ sMPLUS, H (a + 2) ≔ e, H (a + 3) ≔ node,
+              cur ≔ a, mode ≔ 0]])]
            [cond [
              (ak =? sNIL, [res ≔ SNIL]),
-             (ak =? sIMM, [int "m" (c "sn" [sMASTER]), run (c "cp" [m, node, 10]), H (m + 2) ≔ H (a + 2), res ≔ c "imm" [m]]),
+             (ak =? sIMM, [int "m" (c "clone" [node]), H (m + 2) ≔ H (a + 2), res ≔ c "imm" [m]]),
              (ak =? sWAIT, [int "r" (c "wait_resume" [a]),
-               iff (r !=? 0) [int "m" (c "sn" [sMASTER]), run (c "cp" [m, node, 10]), H (m + 2) ≔ r, res ≔ c "imm" [m]]
+               iff (r !=? 0) [int "m" (c "clone" [node]), H (m + 2) ≔ r, res ≔ c "imm" [m]]
                  [res ≔ c "wait_map" [a, sMASTER, 0, H (node + 5), H (node + 6)]]])]
              entryMaster]]],
     ret SNIL]
 
 
-/-- A goal stack node: [pc, next]. -/
-def pushF := fn "push" [p "pc", p "next"] [int "n" (c "alloc" [2]), H (v "n") ≔ v "pc", H (v "n" + 1) ≔ v "next", ret (v "n")]
+/-- A goal stack node: [pc, frame, next]. -/
+def pushF := fn "push" [p "pc", p "fr", p "next"]
+  [int "n" (c "alloc" [3]), H (v "n") ≔ v "pc", H (v "n" + 1) ≔ v "fr", H (v "n" + 2) ≔ v "next", ret (v "n")]
+
+/-- Depth-first mode: whether the goal at `pc0` in `fr` can succeed, read from its leading guards: 0 when every
+    path through it meets an equality or disequality that fails now, else 1. An arm is read through its conjunctions
+    guard by guard (the goals after a conjunction's first wait on `RS` from its middle), an equality's bindings kept
+    for the guards after it; a disjunction met first is read arm by arm. Nothing it binds or allocates is kept. -/
+def viableF :=
+  let sp := v "sp"; let pc := v "pc"; let op := v "op"; let any := v "any"; let q := v "q"; let okv := v "ok"
+  let np := v "np"; let pb := v "pb"; let go := v "go"; let pass := v "pass"
+  let undo (mark : E) : St := loop (R 29 >? mark) [R 29 ≔ R 29 - 1, B (TR (R 29)) ≔ 0]
+  fn "viable" [p "pc0", p "fr"] [
+    int "h0" (R 0), int "s0" 0, int "sp" 1, RS 0 ≔ v "pc0", int "any" 0, int "pb" (.bin ">>" (R 23) 1),
+    loop ((sp >? 0 &&? any =? 0) &&? ok0) [
+      sp ≔ sp - 1, int "pc" (RS sp), int "tm" (R 29), int "np" 0, int "go" 1,
+      loop ((go =? 1 &&? any =? 0) &&? ok0) [
+        int "op" (W pc),
+        cond [
+          (op =? 5, [iff (pb + np + 1 >? R 23) [any ≔ 1]
+            [RS (pb + np) ≔ pc + 2 + W (pc + 1), np ≔ np + 1, pc ≔ pc + 2]]),
+          (op =? 6 &&? np =? 0, [
+            iff (sp + 2 >? pb) [any ≔ 1] [RS sp ≔ pc + 2, RS (sp + 1) ≔ pc + 2 + W (pc + 1), sp ≔ sp + 2], go ≔ 0]),
+          (op =? 2, [go ≔ 0]),
+          (op =? 3 ||? op =? 4, [
+            int "q" (pc + 1), int "x" (c "inst" [q, v "fr"]), int "y" (c "inst" [q, v "fr"]), int "t1" (R 29),
+            int "ok" (c "unify" [v "x", v "y", v "s0"]),
+            when (op =? 4) [undo (v "t1")],
+            int "pass" (tern ((op =? 3) =? (okv =? 1)) 1 0),
+            cond [
+              (pass =? 0, [go ≔ 0]),
+              (np =? 0, [any ≔ 1])]
+              [np ≔ np - 1, pc ≔ RS (pb + np)]])]
+          [any ≔ 1]],
+      undo (v "tm")],
+    R 0 ≔ v "h0",
+    ret any]
+
+/-- Depth-first garbage collection: a term (walked through `B`) copied above the heap top, at its final address
+    (`delta` below where it is written). Copied terms are forwarded (tag 15, the final address in word 1), so shared
+    subterms stay shared; an unbound variable is renamed once, `B[id] = -1 - final`. Terms below `R 36` (the
+    constants) stay where they are. -/
+def gcTermF :=
+  let sp := v "sp"; let t := v "t"; let r := v "r"; let n := v "n"; let b := v "b"; let id := v "id"
+  let d := v "delta"
+  fn "gc_term" [p "t0", p "delta"] [
+    int "sp" 1, S 0 ≔ ROOT, S 1 ≔ v "t0",
+    loop (sp >? 0 &&? ok0) [
+      sp ≔ sp - 1, int "hole" (S (2 * sp)), int "t" (S (2 * sp + 1)), int "r" t, int "go" 1,
+      loop (v "go" =? 1) [
+        v "go" ≔ 0,
+        when ((H t =? TV &&? t >=? R 36) &&? band (R 14) 4 =? 0) [
+          int "id" (H (t + 1)),
+          when (id >=? 0 &&? id <? R 22) [int "b" (B id), when (b >? 0) [t ≔ b, v "go" ≔ 1]]]],
+      cond [
+        (t <? R 36, [r ≔ t]),
+        (H t =? 15, [r ≔ H (t + 1)]),
+        (H t =? TV, [
+          int "id" (H (t + 1)),
+          iff ((id >=? 0 &&? id <? R 22) &&? B id <? 0) [r ≔ 0 - B id - 1] [
+            int "n" (c "alloc" [4]), run (c "cp" [n, t, 4]), r ≔ n - d,
+            when (id >=? 0 &&? id <? R 22) [H (n + 1) ≔ R 39, R 39 ≔ R 39 + 1, B id ≔ 0 - r - 1]]]),
+        (H t =? TP, [
+          when (2 * sp + 4 >? R 16) [die 1, ret NILT],
+          int "n" (c "alloc" [4]), H n ≔ TP, H (n + 1) ≔ H (t + 1), r ≔ n - d,
+          S (2 * sp) ≔ n + 3, S (2 * sp + 1) ≔ H (t + 3), S (2 * sp + 2) ≔ n + 2, S (2 * sp + 3) ≔ H (t + 2),
+          sp ≔ sp + 2, H t ≔ 15, H (t + 1) ≔ r])]
+        [int "n" (c "alloc" [4]), run (c "cp" [n, t, 4]), r ≔ n - d, H t ≔ 15, H (t + 1) ≔ r],
+      H (v "hole") ≔ r],
+    ret (H ROOT)]
+/-- A frame `[n, slot...]` (addressed at its first slot) copied: forwarded by `H[f - 1] = -1 - final`. -/
+def gcFrameF :=
+  let f := v "f"; let h := v "h"; let nf := v "nf"; let i := v "i"
+  fn "gc_frame" [p "f", p "delta"] [
+    when (f <? R 36) [ret f],
+    int "h" (H (f - 1)), when (h <? 0) [ret (0 - h - 1)],
+    int "n0" (c "alloc" [h + 1]), H (v "n0") ≔ h, int "nf" (v "n0" + 1), int "fin" (nf - v "delta"),
+    H (f - 1) ≔ 0 - v "fin" - 1, int "i" 0,
+    loop (i <? h &&? ok0) [int "ct" (c "gc_term" [H (f + i), v "delta"]), H (nf + i) ≔ v "ct", i ≔ i + 1],
+    ret (v "fin")]
+/-- The goal stack, the log and the variables, copied in their order; a variable's older sets are dropped. -/
+def gcGoalsF :=
+  let g := v "g"; let n := v "n"; let prev := v "prev"; let head := v "head"
+  fn "gc_goals" [p "g0", p "delta"] [
+    int "g" (v "g0"), int "prev" 0, int "head" 0,
+    loop (g !=? 0 &&? ok0) [
+      int "n" (c "alloc" [3]), H n ≔ H g, H (n + 2) ≔ 0, int "fr" (c "gc_frame" [H (g + 1), v "delta"]), H (n + 1) ≔ v "fr",
+      iff (prev !=? 0) [H (prev + 2) ≔ n - v "delta"] [head ≔ n - v "delta"],
+      prev ≔ n, g ≔ H (g + 2)],
+    ret head]
+def gcLogF :=
+  let g := v "g"; let n := v "n"; let prev := v "prev"; let head := v "head"; let i := v "i"; let k := v "k"
+  fn "gc_log" [p "g0", p "delta"] [
+    int "g" (v "g0"), int "prev" 0, int "head" 0,
+    loop (g !=? 0 &&? ok0) [
+      int "k" (H (g + 1)), int "n" (c "alloc" [4]), H n ≔ H g, H (n + 1) ≔ k, H (n + 3) ≔ 0,
+      int "ts" (c "alloc" [k + 1]), H (n + 2) ≔ v "ts" - v "delta", int "i" 0,
+      loop (i <? k &&? ok0) [int "ct" (c "gc_term" [H (H (g + 2) + i), v "delta"]), H (v "ts" + i) ≔ v "ct", i ≔ i + 1],
+      iff (prev !=? 0) [H (prev + 3) ≔ n - v "delta"] [head ≔ n - v "delta"],
+      prev ≔ n, g ≔ H (g + 3)],
+    ret head]
+def gcVarsF :=
+  let g := v "g"; let n := v "n"; let prev := v "prev"; let head := v "head"; let s := v "s"; let seen := v "seen"
+  fn "gc_vars" [p "g0", p "delta"] [
+    int "g" (v "g0"), int "prev" 0, int "head" 0,
+    loop (g !=? 0 &&? ok0) [
+      int "seen" 0, int "s" (tern (head =? 0) 0 (head + v "delta")),
+      loop (s !=? 0 &&? seen =? 0) [when (H s =? H g) [seen ≔ 1], s ≔ tern (H (s + 2) =? 0) 0 (H (s + 2) + v "delta")],
+      when (seen =? 0) [
+        int "n" (c "alloc" [3]), H n ≔ H g, H (n + 2) ≔ 0, int "ct" (c "gc_term" [H (g + 1), v "delta"]), H (n + 1) ≔ v "ct",
+        iff (prev !=? 0) [H (prev + 2) ≔ n - v "delta"] [head ≔ n - v "delta"],
+        prev ≔ n],
+      g ≔ H (g + 2)],
+    ret head]
+/-- Compact the depth-first heap when no choice point is open: copy what the goals (`R 25`), the log (`R 26`) and
+    the variables (`R 27`) reach above the top, every binding resolved, then slide it down to `R 36`. Nothing is
+    left to undo, so the trail and `B` are cleared and the variables renumbered from 0 (`R 37`). The next
+    collection waits for twice the live words, at least 2^16. -/
+def gcF :=
+  let i := v "i"; let d := v "delta"
+  fnv "gc" [] [
+    int "top0" (R 0), int "delta" (v "top0" - R 36), R 39 ≔ 0,
+    R 25 ≔ c "gc_goals" [R 25, d], R 26 ≔ c "gc_log" [R 26, d], R 27 ≔ c "gc_vars" [R 27, d],
+    int "i" 0, loop (i <? R 37 &&? i <? R 22) [B i ≔ 0, i ≔ i + 1],
+    R 37 ≔ R 39, R 29 ≔ 0,
+    int "size" (R 0 - v "top0"), i ≔ 0,
+    loop (i <? v "size") [H (R 36 + i) ≔ H (v "top0" + i), i ≔ i + 1],
+    R 0 ≔ R 36 + v "size", R 38 ≔ tern (2 * v "size" >? 65536) (2 * v "size") 65536, R 31 ≔ R 31 + 1]
 
 /-- Depth-first mode: run until an answer (R11 = 1, its state in R12) or the end (R11 = 0). With `resume`, it first
-    backtracks from the last answer. -/
+    backtracks from the last answer. A relation call runs in place, its frame `[n, slot...]` new; a disjunction whose
+    arm's guards already fail takes the other arm without a choice point. A call while a choice point is open, or of
+    a tabled relation, stops with R11 = 2 (B and the heap restored), so the host runs the stream search instead: the
+    answers and their order stay the interleaving search's. -/
 def dfsF :=
   let gs := v "gs"; let lg := v "lg"; let vars := v "vars"; let frame := v "frame"; let go := v "go"; let pc := v "pc"
   let bt := v "bt"; let k := v "k"; let op := v "op"; let x := v "x"; let y := v "y"; let z := v "z"; let r := v "r"
@@ -706,20 +911,20 @@ def dfsF :=
   let terms := v "terms"; let bb := v "bb"; let tt := v "tt"; let st := v "st"; let aop := v "aop"
   let undo (mark : E) : St := loop (R 29 >? mark) [R 29 ≔ R 29 - 1, B (TR (R 29)) ≔ 0]
   fn "dfs" [p "resume"] [
-    int "gs" (R 25), int "lg" (R 26), int "vars" (R 27), int "frame" (R 30), int "go" 1, int "pc" 0,
+    int "gs" (R 25), int "lg" (R 26), int "vars" (R 27), int "frame" 0, int "go" 1, int "pc" 0,
     int "bt" (v "resume"), R 11 ≔ 0, int "s0" 0,
     loop (go =? 1 &&? ok0) [
       iff (bt =? 1) [
         bt ≔ 0,
         iff (R 28 =? 0) [go ≔ 0] [
-          R 28 ≔ R 28 - 6, int "k" (R 28), undo (CP (k + 2)),
+          R 28 ≔ R 28 - 7, int "k" (R 28), undo (CP (k + 2)),
           R 0 ≔ CP (k + 3), lg ≔ CP (k + 4), vars ≔ CP (k + 5),
-          gs ≔ c "push" [CP k, CP (k + 1)]]] [
+          gs ≔ c "push" [CP k, CP (k + 6), CP (k + 1)]]] [
         iff (gs =? 0) [
           int "st" (c "alloc" [4]), H st ≔ 0, H (st + 1) ≔ 0, H (st + 2) ≔ vars, H (st + 3) ≔ lg,
           R 12 ≔ st, R 11 ≔ 1, go ≔ 0] [
           when (R 2 =? 0) [die 2, ret 0], R 2 ≔ R 2 - 1,
-          pc ≔ H gs, gs ≔ H (gs + 1), int "op" (W pc), pc ≔ pc + 1,
+          pc ≔ H gs, frame ≔ H (gs + 1), gs ≔ H (gs + 2), int "op" (W pc), pc ≔ pc + 1,
           cond [
             (op =? 1, []),
             (op =? 2, [bt ≔ 1]),
@@ -727,13 +932,29 @@ def dfsF :=
               int "x" (c "inst" [pc, frame]), int "y" (c "inst" [pc, frame]), int "tm" (R 29),
               int "ok" (c "unify" [x, y, v "s0"]),
               iff (op =? 4) [undo tm, when (okv =? 1) [bt ≔ 1]] [when (okv =? 0) [bt ≔ 1]]]),
-            (op =? 5, [int "g2" (pc + 1 + W pc), pc ≔ pc + 1, gs ≔ c "push" [pc, c "push" [g2, gs]]]),
+            (op =? 5, [int "g2" (pc + 1 + W pc), pc ≔ pc + 1, gs ≔ c "push" [pc, frame, c "push" [g2, frame, gs]]]),
             (op =? 6, [
               int "g2" (pc + 1 + W pc), pc ≔ pc + 1,
-              when (R 28 + 6 >? R 32) [die 1, ret 0],
-              CP (R 28) ≔ g2, CP (R 28 + 1) ≔ gs, CP (R 28 + 2) ≔ R 29, CP (R 28 + 3) ≔ R 0,
-              CP (R 28 + 4) ≔ lg, CP (R 28 + 5) ≔ vars, R 28 ≔ R 28 + 6,
-              gs ≔ c "push" [pc, gs]]),
+              int "va" (c "viable" [pc, frame]), int "vb" (c "viable" [g2, frame]),
+              cond [
+                (v "va" =? 0 &&? v "vb" =? 0, [bt ≔ 1]),
+                (v "vb" =? 0, [gs ≔ c "push" [pc, frame, gs]]),
+                (v "va" =? 0, [gs ≔ c "push" [g2, frame, gs]])]
+                [when (R 28 + 7 >? R 32) [die 1, ret 0],
+                 CP (R 28) ≔ g2, CP (R 28 + 1) ≔ gs, CP (R 28 + 2) ≔ R 29, CP (R 28 + 3) ≔ R 0,
+                 CP (R 28 + 4) ≔ lg, CP (R 28 + 5) ≔ vars, CP (R 28 + 6) ≔ frame, R 28 ≔ R 28 + 7,
+                 gs ≔ c "push" [pc, frame, gs]]]),
+            (op =? 7, [
+              int "rel" (W pc), int "n" (W (pc + 1)), pc ≔ pc + 2,
+              int "base" (5 + 3 * v "rel"), int "w0" (W (v "base")), int "ns" (W (v "base" + 1)),
+              iff (v "w0" <? 0 ||? R 28 >? 0) [R 11 ≔ 2, go ≔ 0] [
+                int "f0" (c "alloc" [v "ns" + 1]), H (v "f0") ≔ v "ns", int "f" (v "f0" + 1), int "i" 0,
+                loop (i <? n &&? ok0) [int "tt" (c "inst" [pc, frame]), H (v "f" + i) ≔ tt, i ≔ i + 1],
+                loop (i <? v "ns" &&? ok0) [
+                  int "tv" (c "mk" [TV]), H (v "tv" + 1) ≔ R 37, R 37 ≔ R 37 + 1, H (v "f" + i) ≔ v "tv", i ≔ i + 1],
+                gs ≔ c "push" [W (v "base" + 2), v "f", gs],
+                when (((R 0 - R 36 >? R 38 ||? 2 * R 37 >? R 22) ||? 2 * R 29 >? R 33) &&? band (R 14) 8 =? 0) [
+                  R 25 ≔ gs, R 26 ≔ lg, R 27 ≔ vars, run (c "gc" []), gs ≔ R 25, lg ≔ R 26, vars ≔ R 27]]]),
             (op =? 8, [
               int "aop" (W pc), pc ≔ pc + 1,
               int "x" (c "walk" [c "inst" [pc, frame], 0]), int "y" (c "walk" [c "inst" [pc, frame], 0]),
@@ -753,6 +974,7 @@ def dfsF :=
               int "x" NILT, when (bb !=? 0) [x ≔ H (bb + 1)],
               int "ok" (c "unify" [tt, x, v "s0"]), when (okv =? 0) [bt ≔ 1]])]
             [die 3, ret 0]]]],
+    when (R 11 =? 2) [undo 0, R 28 ≔ 0, R 24 ≔ 0, R 0 ≔ R 36],
     R 25 ≔ gs, R 26 ≔ lg, R 27 ≔ vars,
     ret 0]
 
@@ -773,10 +995,10 @@ def mainF (_ : Unit) : SlangFunctionDecl :=
         (v "cmd" =? 5, [run (c "reroot" [R 8])]),
         (v "cmd" =? 6, [
           -- depth-first mode: relation 0's frame, its body as the only goal
-          R 24 ≔ 1, R 28 ≔ 0, R 29 ≔ 0, R 26 ≔ 0, R 27 ≔ 0,
-          int "ns" (W (5 + 1)), int "f" (c "alloc" [v "ns" + 1]), int "i" 0,
+          R 24 ≔ 1, R 28 ≔ 0, R 29 ≔ 0, R 26 ≔ 0, R 27 ≔ 0, R 36 ≔ R 0, R 38 ≔ 65536, R 31 ≔ 0,
+          int "ns" (W (5 + 1)), int "f0" (c "alloc" [v "ns" + 1]), H (v "f0") ≔ v "ns", int "f" (v "f0" + 1), int "i" 0,
           loop (i <? v "ns" &&? ok0) [int "tv" (c "mk" [TV]), H (v "tv" + 1) ≔ i, H (v "f" + i) ≔ v "tv", i ≔ i + 1],
-          R 30 ≔ v "f", R 25 ≔ c "push" [W (5 + 2), 0], run (c "dfs" [0])]),
+          R 37 ≔ v "ns", R 25 ≔ c "push" [W (5 + 2), v "f", 0], run (c "dfs" [0])]),
         (v "cmd" =? 7, [run (c "dfs" [1])]),
         (v "cmd" =? 2, [
           int "q" (c "sn" [sCALL]), H (q + 4) ≔ R 8, H (q + 5) ≔ R 9, H (q + 1) ≔ R 10, R 13 ≔ c "imm" [q]]),
@@ -797,7 +1019,7 @@ def bnd (k : Nat) (name : String) : SlangBinding :=
 def searchModule : SlangShaderModule :=
   { globals := ["W", "H", "R", "S", "C", "EV", "K", "KV", "MP", "OC", "B", "RS", "CP", "TR"].zipIdx.map fun (n, k) => bnd k n
     functions := [dieF, allocF, mkF, ld64F, st64F, ldfF, stfF, rerootF, walkF, extF, occursF, unifyF, konstF, konstSharedF, instF, skipTermF,
-      skipGoalF, snF, cpF, unitF, mplusF, bindF, immF, dupStateF, withSubF, kputF, keyTermF, keyArgsF, keyEqF,
-      keyCopyF, copyTermF, qwordF, ewordF, trieGetF, trieSlotF, trieNodeNewF, keyNodeF, keyPutF, tableFindF, wait1F, waitResumeF, waitMergeF, waitMapF, arithF, evalF, whnfF, pushF, dfsF, mainF ()] }
+      skipGoalF, sszF, snF, cloneF, groundF, cpF, unitF, mplusF, bindF, immF, dupStateF, withSubF, kputF, keyTermF, keyArgsF, keyEqF,
+      keyCopyF, answerEqF, copyTermF, qwordF, ewordF, trieGetF, trieSlotF, trieNodeNewF, keyNodeF, keyPutF, tableFindF, wait1F, waitResumeF, waitMergeF, waitMapF, arithF, evalF, whnfF, pushF, viableF, gcTermF, gcFrameF, gcGoalsF, gcLogF, gcVarsF, gcF, dfsF, mainF ()] }
 
 end KanrenSlang.Search

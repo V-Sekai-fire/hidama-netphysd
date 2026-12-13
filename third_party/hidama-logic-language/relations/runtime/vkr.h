@@ -48,5 +48,10 @@ enum { A_ADD = 1,
 	A_LT,
 	A_LE,
 	A_DIV,
-	A_REM };
+	A_REM,
+	A_AND,
+	A_OR,
+	A_XOR,
+	A_LSL,
+	A_ASR };
 #endif
