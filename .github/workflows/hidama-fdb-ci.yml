@@ -110,8 +110,10 @@ jobs:
   lab:
     runs-on: ubuntu-latest
     # shellcheck, node and systemd-analyze from the root flake's lab shell (the job runs in hidama-fdb/).
+    # A job's defaults.run replaces the workflow's, so working-directory is repeated here.
     defaults:
       run:
+        working-directory: hidama-fdb
         shell: nix develop ..#lab --command bash -eo pipefail {0}
     steps:
       - uses: actions/checkout@v4
