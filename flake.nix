@@ -120,9 +120,18 @@
         # The prek hooks of .pre-commit-config.yaml: nix develop .#format --command prek run --all-files
         format = pkgs.mkShell { packages = [ pkgs.prek pkgs.git clangFormat19 ]; };
         reuse = pkgs.mkShell { packages = [ pkgs.reuse ]; };
-        # The Ecto adapters (hidama-fdb/adapters): OTP 27 and Elixir 1.18, and cmake for the rocksdb NIF.
+        # The Ecto adapters (hidama-fdb/adapters): OTP 27 and Elixir 1.18, cmake, and the system libraries the
+        # rocksdb and quic NIFs find (a runner image has them; without zstd, rocksdb falls back to a bundled copy
+        # its package does not ship).
         ecto = pkgs.mkShell {
-          packages = [ pkgs.beam.packages.erlang_27.elixir_1_18 pkgs.beam.packages.erlang_27.erlang pkgs.cmake pkgs.git ];
+          packages = [
+            pkgs.beam.packages.erlang_27.elixir_1_18
+            pkgs.beam.packages.erlang_27.erlang
+            pkgs.cmake
+            pkgs.pkg-config
+            pkgs.git
+          ];
+          buildInputs = [ pkgs.openssl pkgs.zlib pkgs.bzip2 pkgs.lz4 pkgs.snappy pkgs.zstd ];
           LANG = "C.UTF-8";
         };
         # The local lab's checks (hidama-fdb/lab): shellcheck, node, and systemd-analyze for the user units.
